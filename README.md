@@ -1,7 +1,9 @@
 # ShrubMusic Offline
 Unzip in Files on iPad. Open ShrubMusic.swiftpm in Swift Playgrounds and tap Run. The project targets iOS 17+. The Playgrounds version uses a placeholder icon. Background audio is configured in the Xcode build only.
 
-Choose audio files, then tap a song. The top-right sliders open track details. Search LRCLIB, select a result and save. Search is opt-in. Shazam recognition requires the ShazamKit service on the signed app ID and compatible audio. If unavailable, enter the song and artist in the search field. You can also import UTF-8 LRC or TXT. For plain lyrics, play the song and tap Stamp as each line begins. Save, then open Lyrics. Positive timing advance highlights lines earlier. Speed adjusts gradual drift. Tap a timed line to seek.
+Choose audio files, then tap a song to open the full-screen player. Tap **Find lyrics**, tap **Search lyrics**, and choose a result to save it offline. The search starts with your track’s title and artist. You can also import UTF-8 LRC or TXT, or open **Edit lyrics by hand** to paste lyrics and stamp them while a track plays. **Adjust lyric timing** fixes offset and drift. Tap a timed line in the player to seek.
+
+Shazam catalog recognition needs an internet connection and signing with an [Apple App ID that has ShazamKit enabled](https://developer.apple.com/help/account/services/shazamkit/). If Shazam is unavailable or can’t find your recording, search for the song and artist or import an LRC instead.
 
 The app copies files and stores edits locally. Keep originals. No billing, accounts or streaming. Track searches send the query to LRCLIB. Identify sends a signature to Shazam and looks up the result through LRCLIB.
 
