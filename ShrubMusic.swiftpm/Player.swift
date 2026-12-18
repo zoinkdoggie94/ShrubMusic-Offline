@@ -155,7 +155,7 @@ func clock(_ seconds: Double) -> String {
             guard audio.play() else { throw URLError(.cannotDecodeContentData) }
             playing = true; info()
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval:0.12,repeats:true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval:0.05,repeats:true) { [weak self] _ in
                 Task { @MainActor in self?.tick() }
             }
         } catch { message = error.localizedDescription }

@@ -2,10 +2,67 @@ import Foundation
 import AVFoundation
 import ShazamKit
 
+struct Word: Identifiable {
+    let id = UUID()
+    let time: Double
+    let text: String
+}
+
 struct Line: Identifiable {
     let id = UUID()
     let time: Double
     let words: String
+    var parts: [Word] = []
+    var end: Double? = nil
+}
+
+private func stampTime(_ tag: String) -> Double? {
+    let pair = tag.trimmingCharacters(in:.whitespaces).split(separator: ":")
+    guard pair.count == 2, let m = Int(pair[0]), let s = Double(pair[1]), m >= 0, s >= 0, s < 60 else { return nil }
+    return Double(m)*60+s
+}
+
+private func wordTags(_ row: String) -> [(range: Range<String.Index>, time: Double)] {
+    var tags = [(range: Range<String.Index>, time: Double)]()
+    var search = row.startIndex
+    while search < row.endIndex, let open = row[search...].firstIndex(of:"<"), let close = row[open...].firstIndex(of:">") {
+        if let t = stampTime(String(row[row.index(after:open)..<close])) {
+            tags.append((open..<row.index(after:close), t))
+            search = row.index(after:close)
+        } else {
+            search = row.index(after:open)
+        }
+    }
+    return tags
+}
+
+// Reads enhanced LRC word tags (<mm:ss.xx>) from one line. A trailing tag with no
+// text after it marks where the line ends.
+private func parseWords(_ row: String, offset: Double) -> (text: String, parts: [Word], end: Double?) {
+    let tags = wordTags(row)
+    guard !tags.isEmpty else { return (row, [], nil) }
+    let lead = String(row[..<tags[0].range.lowerBound])
+    var parts = [Word]()
+    var end: Double?
+    for (i, tag) in tags.enumerated() {
+        let after = tag.range.upperBound
+        let stop = i + 1 < tags.count ? tags[i+1].range.lowerBound : row.endIndex
+        var text = String(row[after..<stop])
+        if i == 0 && !lead.isEmpty { text = lead + text }
+        if text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            if i == tags.count - 1 { end = tag.time - offset }
+            continue
+        }
+        parts.append(Word(time: tag.time - offset, text: text))
+    }
+    guard !parts.isEmpty else { return (row, [], nil) }
+    parts[0] = Word(time: parts[0].time, text: String(parts[0].text.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })))
+    let last = parts.count - 1
+    var tail = parts[last].text
+    while let c = tail.last, c == " " || c == "\t" || c == "\r" || c == "\n" { tail.removeLast() }
+    parts[last] = Word(time: parts[last].time, text: tail)
+    let text = parts.map(\.text).joined().trimmingCharacters(in:.whitespacesAndNewlines)
+    return (text, parts, end)
 }
 
 func parse(_ raw: String) -> [Line] {
@@ -20,14 +77,242 @@ func parse(_ raw: String) -> [Line] {
             if tag.lowercased().hasPrefix("offset:") {
                 offset = (Double(tag.dropFirst(7)) ?? 0) / 1000
             }
-            let pair = tag.split(separator: ":")
-            if pair.count == 2, let m = Int(pair[0]), let s = Double(pair[1]), m >= 0, s >= 0, s < 60 {
-                stamps.append(Double(m)*60+s)
+            if let t = stampTime(tag) { stamps.append(t) }
+        }
+        guard !row.isEmpty else { continue }
+        let parsed = parseWords(row, offset: offset)
+        if !stamps.isEmpty {
+            for t in stamps { result.append(Line(time: t - offset, words: parsed.text, parts: parsed.parts, end: parsed.end)) }
+        } else if !parsed.parts.isEmpty {
+            result.append(Line(time: parsed.parts[0].time, words: parsed.text, parts: parsed.parts, end: parsed.end))
+        }
+    }
+    return result.sorted { $0.time < $1.time }
+}
+
+private func lrcStamp(_ t: Double) -> String {
+    let cs = Int((max(0,t)*100).rounded())
+    return String(format:"%02d:%02d.%02d",cs/6000,cs/100%60,cs%100)
+}
+
+// Writes lines back as enhanced LRC so word timings survive in the saved text.
+func enhancedLyrics(_ lines: [Line]) -> String {
+    lines.map { line in
+        var out = "[" + lrcStamp(line.time) + "]"
+        if line.parts.isEmpty { return out + line.words }
+        for word in line.parts { out += "<" + lrcStamp(word.time) + ">" + word.text }
+        if let end = line.end, let last = line.parts.last, end > last.time { out += "<" + lrcStamp(end) + ">" }
+        return out
+    }.joined(separator:"\n")
+}
+
+// Line index that is playing at time t, or nil before the first line.
+func activeLine(_ lines: [Line], at t: Double) -> Int? {
+    lines.lastIndex { $0.time <= t }
+}
+
+// When a line stops being shown: its own end mark, else the next line, else the track end.
+func lineEnd(_ lines: [Line], at index: Int, duration: Double) -> Double {
+    let line = lines[index]
+    let next = index + 1 < lines.count ? lines[index+1].time : nil
+    if let end = line.end, end > line.time { return end }
+    if !line.parts.isEmpty, let last = line.parts.last {
+        let previous = line.parts.dropLast().last?.time
+        let gap = previous.map { last.time - $0 } ?? 0.4
+        var stop = last.time + min(1.4,max(0.35,gap))
+        if let next, next > last.time { stop = min(stop,next) }
+        else if next == nil, duration > last.time { stop = min(stop,duration) }
+        return max(line.time,stop)
+    }
+    if let next, next > line.time { return next }
+    return duration > line.time ? duration : line.time + 8
+}
+
+// Number of words in a line that have started by time t.
+func sungWordCount(_ line: Line, at t: Double) -> Int {
+    var count = 0
+    for word in line.parts where word.time <= t { count += 1 }
+    return count
+}
+
+// Minimal YAML reader for LRCLIB lyricsfile documents (lines, words, start_ms, end_ms).
+private indirect enum YAMLNode {
+    case scalar(String)
+    case map([(String, YAMLNode)])
+    case list([YAMLNode])
+}
+
+private struct YAMLLine {
+    let indent: Int
+    let content: String
+}
+
+private func yamlLines(_ text: String) -> [YAMLLine] {
+    var out = [YAMLLine]()
+    for raw in text.components(separatedBy: .newlines) {
+        var n = 0
+        var idx = raw.startIndex
+        while idx < raw.endIndex, raw[idx] == " " { n += 1; idx = raw.index(after: idx) }
+        let content = String(raw[idx...]).trimmingCharacters(in:.whitespaces)
+        if content.isEmpty || content.hasPrefix("#") { continue }
+        out.append(YAMLLine(indent: n, content: content))
+    }
+    return out
+}
+
+private func yamlPair(_ s: String) -> (String, String)? {
+    guard let colon = s.firstIndex(of: ":") else { return nil }
+    let key = String(s[..<colon]).trimmingCharacters(in:.whitespaces)
+    guard !key.isEmpty, key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else { return nil }
+    let rest = String(s[s.index(after: colon)...])
+    if !rest.isEmpty && !rest.hasPrefix(" ") { return nil }
+    return (key, rest.trimmingCharacters(in:.whitespaces))
+}
+
+private func yamlScalar(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in:.whitespaces)
+    if s.count >= 2, s.hasPrefix("'"), s.hasSuffix("'") {
+        return String(s.dropFirst().dropLast()).replacingOccurrences(of:"''", with:"'")
+    }
+    if s.count >= 2, s.hasPrefix("\""), s.hasSuffix("\"") {
+        let chars = Array(s.dropFirst().dropLast())
+        var out = ""
+        var k = 0
+        while k < chars.count {
+            let c = chars[k]
+            if c == "\\", k + 1 < chars.count {
+                switch chars[k+1] {
+                case "n": out.append("\n"); k += 2
+                case "t": out.append("\t"); k += 2
+                case "r": out.append("\r"); k += 2
+                case "\"": out.append("\""); k += 2
+                case "\\": out.append("\\"); k += 2
+                case "/": out.append("/"); k += 2
+                case "u":
+                    if k + 5 < chars.count, let v = UInt32(String(chars[(k+2)...(k+5)]),radix:16), let u = UnicodeScalar(v) {
+                        out.append(Character(u)); k += 6
+                    } else { out.append(c); k += 1 }
+                default: out.append(chars[k+1]); k += 2
+                }
+            } else { out.append(c); k += 1 }
+        }
+        return out
+    }
+    return s
+}
+
+private struct YAMLParser {
+    let lines: [YAMLLine]
+    var i = 0
+
+    mutating func parse() -> YAMLNode {
+        guard !lines.isEmpty else { return .scalar("") }
+        let first = lines[0]
+        return first.content.hasPrefix("-") ? parseList(first.indent) : parseMap(first.indent)
+    }
+
+    private func isItem(_ s: String) -> Bool { s == "-" || s.hasPrefix("- ") }
+
+    mutating func parseList(_ indent: Int) -> YAMLNode {
+        var items = [YAMLNode]()
+        while i < lines.count {
+            let line = lines[i]
+            if line.indent < indent || (line.indent == indent && !isItem(line.content)) { break }
+            if line.indent > indent { i += 1; continue }
+            let rest = String(line.content.dropFirst()).trimmingCharacters(in:.whitespaces)
+            if rest.isEmpty {
+                i += 1
+                if i < lines.count && lines[i].indent > indent { items.append(parseBlock(lines[i].indent)) }
+                else { items.append(.scalar("")) }
+            } else if let (key, value) = yamlPair(rest) {
+                i += 1
+                var pairs = [(key, parseValue(value, keyIndent: indent + 2))]
+                if i < lines.count && lines[i].indent > indent {
+                    let child = lines[i].indent
+                    if case .map(let more) = parseMap(child) { pairs.append(contentsOf: more) }
+                }
+                items.append(.map(pairs))
+            } else {
+                i += 1
+                items.append(.scalar(yamlScalar(rest)))
             }
         }
-        if !row.isEmpty { for t in stamps { result.append(Line(time:t, words:row)) } }
+        return .list(items)
     }
-    return result.map { Line(time:$0.time-offset, words:$0.words) }.sorted { $0.time < $1.time }
+
+    mutating func parseMap(_ indent: Int) -> YAMLNode {
+        var pairs = [(String, YAMLNode)]()
+        while i < lines.count {
+            let line = lines[i]
+            if line.indent < indent { break }
+            if line.indent > indent || isItem(line.content) { break }
+            guard let (key, value) = yamlPair(line.content) else { break }
+            i += 1
+            pairs.append((key, parseValue(value, keyIndent: indent)))
+        }
+        return .map(pairs)
+    }
+
+    mutating func parseBlock(_ indent: Int) -> YAMLNode {
+        if i < lines.count && isItem(lines[i].content) { return parseList(indent) }
+        return parseMap(indent)
+    }
+
+    mutating func parseValue(_ raw: String, keyIndent: Int) -> YAMLNode {
+        let v = raw.trimmingCharacters(in:.whitespaces)
+        if v.hasPrefix("|") || v.hasPrefix(">") {
+            var parts = [String]()
+            while i < lines.count && lines[i].indent > keyIndent { parts.append(lines[i].content); i += 1 }
+            return .scalar(parts.joined(separator:"\n"))
+        }
+        if !v.isEmpty { return .scalar(yamlScalar(v)) }
+        guard i < lines.count else { return .scalar("") }
+        let next = lines[i]
+        if next.indent > keyIndent { return parseBlock(next.indent) }
+        if next.indent == keyIndent && isItem(next.content) { return parseList(next.indent) }
+        return .scalar("")
+    }
+}
+
+private func mapValue(_ node: YAMLNode, _ key: String) -> YAMLNode? {
+    if case .map(let pairs) = node { return pairs.first { $0.0 == key }?.1 }
+    return nil
+}
+
+private func nodeText(_ node: YAMLNode?) -> String? {
+    if case .scalar(let s)? = node { return s }
+    return nil
+}
+
+private func nodeNumber(_ node: YAMLNode?) -> Double? {
+    guard let s = nodeText(node) else { return nil }
+    return Double(s.trimmingCharacters(in:.whitespaces))
+}
+
+// Reads LRCLIB's Lyricsfile YAML into timed lines, including per-word start times.
+func parseLyricsfile(_ yaml: String) -> [Line] {
+    var parser = YAMLParser(lines: yamlLines(yaml))
+    let root = parser.parse()
+    guard let listNode = mapValue(root,"lines"), case .list(let items) = listNode else { return [] }
+    var result = [Line]()
+    for item in items {
+        let rawText = nodeText(mapValue(item,"text")) ?? ""
+        var words = [Word]()
+        if let wordsNode = mapValue(item,"words"), case .list(let entries) = wordsNode {
+            for entry in entries {
+                guard let text = nodeText(mapValue(entry,"text")), let ms = nodeNumber(mapValue(entry,"start_ms")) else { continue }
+                words.append(Word(time: ms/1000, text: text))
+            }
+        }
+        let start = nodeNumber(mapValue(item,"start_ms")).map { $0/1000 } ?? words.first?.time
+        guard let start else { continue }
+        let end = nodeNumber(mapValue(item,"end_ms")).map { $0/1000 }
+        let joined = words.map(\.text).joined().trimmingCharacters(in:.whitespacesAndNewlines)
+        let text = joined.isEmpty ? rawText.trimmingCharacters(in:.whitespacesAndNewlines) : joined
+        guard !text.isEmpty else { continue }
+        result.append(Line(time: start, words: text, parts: words, end: end))
+    }
+    return result.sorted { $0.time < $1.time }
 }
 
 struct Hit: Decodable, Identifiable {
@@ -35,7 +320,21 @@ struct Hit: Decodable, Identifiable {
     let trackName, artistName: String
     let duration: Double?
     let syncedLyrics, plainLyrics: String?
-    var lyrics: String { syncedLyrics ?? plainLyrics ?? "" }
+    var lyricsfile: String? = nil
+    var hasWordSync: Bool? = nil
+    // Word-synced lines come from LRCLIB's lyricsfile and are kept as enhanced LRC.
+    var wordSynced: String? {
+        guard hasWordSync != false, let file = lyricsfile else { return nil }
+        let lines = parseLyricsfile(file)
+        guard lines.contains(where: { !$0.parts.isEmpty }) else { return nil }
+        let text = enhancedLyrics(lines)
+        return text.isEmpty ? nil : text
+    }
+    var lyrics: String { wordSynced ?? syncedLyrics ?? plainLyrics ?? "" }
+    var syncLabel: String {
+        if wordSynced != nil { return "Word synced" }
+        return syncedLyrics == nil ? "Plain" : "Synced"
+    }
     func score(_ song: Song) -> Double {
         func similarity(_ a: String, _ b: String) -> Double {
             func tokens(_ s: String) -> Set<String> {
@@ -46,7 +345,7 @@ struct Hit: Decodable, Identifiable {
             return Double(x.intersection(y).count) / Double(max(1,x.union(y).count))
         }
         return similarity(trackName,song.title)*5 + similarity(artistName,song.artist)*3
-            + max(0,2-abs((duration ?? 0)-song.length)/4) + (syncedLyrics == nil ? 0 : 0.3)
+            + max(0,2-abs((duration ?? 0)-song.length)/4) + (hasWordSync == true ? 0.4 : (syncedLyrics == nil ? 0 : 0.3))
     }
 }
 

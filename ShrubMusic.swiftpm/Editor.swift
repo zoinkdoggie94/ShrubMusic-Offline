@@ -56,7 +56,7 @@ struct Editor: View {
                         } label: {
                             VStack(alignment:.leading) {
                                 Text(hit.trackName).font(.headline)
-                                Text(hit.artistName+" • "+clock(hit.duration ?? 0)+(hit.syncedLyrics == nil ? " • Plain" : " • Synced")).font(.caption)
+                                Text(hit.artistName+" • "+clock(hit.duration ?? 0)+" • "+hit.syncLabel).font(.caption)
                             }
                         }
                     }
@@ -116,6 +116,6 @@ struct Editor: View {
                     note = "Lyrics loaded. Tap Save to keep them offline."
                 } catch { note = error.localizedDescription }
             }
-        }.tint(mint)
+        }.tint(leaf)
     }
 }

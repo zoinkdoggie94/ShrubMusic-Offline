@@ -2,14 +2,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-let mint = Color(red:0.67,green:0.95,blue:0.74)
+let leaf = Color(red:0.18,green:0.62,blue:0.38)
 let ink = Color(red:0.055,green:0.063,blue:0.068)
 
 @main struct ShrubMusic: App {
     @StateObject var player = Player()
     var body: some Scene {
         WindowGroup {
-            Library().environmentObject(player).preferredColorScheme(.dark).tint(mint)
+            Library().environmentObject(player).preferredColorScheme(.dark).tint(leaf)
         }
     }
 }
@@ -96,7 +96,7 @@ struct Library: View {
         .confirmationDialog("Delete this copy?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { item in
             Button("Delete " + item.title,role:.destructive) { p.remove(item) }
         }
-        .fullScreenCover(isPresented:$expanded) { NowPlaying().tint(mint) }
+        .fullScreenCover(isPresented:$expanded) { NowPlaying().tint(leaf) }
         .alert("ShrubMusic",isPresented:Binding(get:{ !p.message.isEmpty && !expanded && !picking },set:{ if !$0 { p.message = "" } })) {
             Button("OK") {}
         } message: { Text(p.message) }
@@ -106,7 +106,7 @@ struct Library: View {
         HStack(alignment:.center) {
             VStack(alignment:.leading,spacing:4) {
                 Label("SHRUBMUSIC",systemImage:"leaf.fill")
-                    .font(.caption.weight(.semibold)).tracking(1.6).foregroundStyle(mint)
+                    .font(.caption.weight(.semibold)).tracking(1.6).foregroundStyle(leaf)
                 Text("Library").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 if !p.songs.isEmpty {
                     Text(p.songs.count == 1 ? "1 song on this device" : "\(p.songs.count) songs on this device")
@@ -131,8 +131,8 @@ struct Library: View {
     private var emptyLibrary: some View {
         VStack(spacing:14) {
             Image(systemName:"music.note.list").font(.largeTitle.weight(.semibold))
-                .foregroundStyle(mint).frame(width:72,height:72)
-                .background(mint.opacity(0.13),in:RoundedRectangle(cornerRadius:22))
+                .foregroundStyle(leaf).frame(width:72,height:72)
+                .background(leaf.opacity(0.13),in:RoundedRectangle(cornerRadius:22))
             Text("Your music, offline").font(.title2.bold())
             Text("Import songs from Files. They’ll stay on this device so you can listen anywhere.")
                 .font(.subheadline).foregroundStyle(.secondary)
@@ -182,8 +182,8 @@ struct Library: View {
         Button(action:action) {
             Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 .padding(.horizontal,12).frame(minHeight:44)
-                .foregroundStyle(selected ? mint : Color.white.opacity(0.70))
-                .background(selected ? mint.opacity(0.13) : Color.clear,in:Capsule())
+                .foregroundStyle(selected ? leaf : Color.white.opacity(0.70))
+                .background(selected ? leaf.opacity(0.13) : Color.clear,in:Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -216,13 +216,13 @@ struct Library: View {
                     Sleeve(song:song).frame(width:44,height:44).clipShape(.rect(cornerRadius:9))
                     VStack(alignment:.leading,spacing:3) {
                         Text(song.title).font(.body.weight(.semibold))
-                            .foregroundStyle(p.current == song.id ? mint : Color.white)
+                            .foregroundStyle(p.current == song.id ? leaf : Color.white)
                         Text(song.artist.isEmpty ? "Unknown artist" : song.artist).font(.subheadline).foregroundStyle(.secondary)
                     }.lineLimit(1)
                     Spacer(minLength:4)
                     if p.current == song.id {
                         Image(systemName:p.playing ? "waveform" : "pause.fill")
-                            .font(.caption.weight(.semibold)).foregroundStyle(mint).accessibilityHidden(true)
+                            .font(.caption.weight(.semibold)).foregroundStyle(leaf).accessibilityHidden(true)
                     }
                     Text(clock(song.length)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
@@ -264,7 +264,7 @@ struct Library: View {
             }
             .buttonStyle(.plain).font(.headline)
             ProgressView(value:song.length > 0 ? max(0,min(1,p.position/song.length)) : 0)
-                .progressViewStyle(.linear).tint(mint).accessibilityHidden(true)
+                .progressViewStyle(.linear).tint(leaf).accessibilityHidden(true)
         }
         .padding(.horizontal,12).padding(.vertical,8)
         .shrubGlass(radius:23,interactive:true)
@@ -321,9 +321,10 @@ struct NowPlaying: View {
             if let song = p.song {
                 let split = geo.size.width >= 620 && (geo.size.width > geo.size.height || geo.size.width >= 1000)
                 let margin: CGFloat = geo.size.width < 400 ? 20 : 30
+                let lyricSpace: CGFloat = p.lines.isEmpty ? 0 : 58
                 let coverSize = split
-                    ? max(140,min(geo.size.width*0.37,geo.size.height-110,450))
-                    : max(118,min(geo.size.width-margin*2,max(166,geo.size.height-315),460))
+                    ? max(140,min(geo.size.width*0.37,geo.size.height-110-lyricSpace,450))
+                    : max(118,min(geo.size.width-margin*2,max(150,geo.size.height-315-lyricSpace),460))
                 VStack(spacing:0) {
                     header
                         .frame(maxWidth:980)
@@ -332,10 +333,15 @@ struct NowPlaying: View {
                     ScrollView {
                         let layout = split ? AnyLayout(HStackLayout(spacing:34)) : AnyLayout(VStackLayout(spacing:22))
                         layout {
-                            Sleeve(song:song).frame(width:coverSize,height:coverSize).id(song.id)
-                                .clipShape(.rect(cornerRadius:25))
-                                .shadow(color:.black.opacity(0.38),radius:20,y:11)
-                                .accessibilityHidden(true)
+                            VStack(spacing:12) {
+                                Sleeve(song:song).frame(width:coverSize,height:coverSize).id(song.id)
+                                    .clipShape(.rect(cornerRadius:25))
+                                    .shadow(color:.black.opacity(0.38),radius:20,y:11)
+                                    .accessibilityHidden(true)
+                                if !p.lines.isEmpty {
+                                    CurrentLyric(song:song).frame(width:coverSize)
+                                }
+                            }
                             controls(song,tight:split && geo.size.height < 400)
                                 .frame(maxWidth:split ? 390 : min(460,geo.size.width-margin*2))
                         }
@@ -390,15 +396,14 @@ struct NowPlaying: View {
                     var copy = song; copy.favorite.toggle(); p.update(copy)
                 } label: {
                     Image(systemName:song.favorite ? "heart.fill" : "heart").font(.body.weight(.semibold))
-                        .foregroundStyle(song.favorite ? mint : Color.white).frame(width:44,height:44)
+                        .foregroundStyle(song.favorite ? leaf : Color.white).frame(width:44,height:44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(song.favorite ? "Remove from favorites" : "Add to favorites")
             }
             VStack(spacing:2) {
-                Slider(value:Binding(get:{ max(0,min(p.position,song.length)) },set:{ p.seek($0) }),in:0...max(0.01,song.length))
-                    .tint(mint).accessibilityLabel("Playback position")
+                SeekBar(value:p.position,range:song.length) { p.seek($0) }
                 HStack {
                     Text(clock(p.position))
                     Spacer()
@@ -420,7 +425,7 @@ struct NowPlaying: View {
                 Button { p.toggle() } label: {
                     Image(systemName:p.playing ? "pause.fill" : "play.fill").font(.title2.weight(.semibold))
                         .foregroundStyle(ink).frame(width:60,height:60)
-                        .background(mint,in:Circle()).contentShape(Circle())
+                        .background(leaf,in:Circle()).contentShape(Circle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(p.playing ? "Pause" : "Play")
                 Spacer(minLength:0)
@@ -438,7 +443,7 @@ struct NowPlaying: View {
     private func transport(_ icon: String,label: String,primary: Bool = false,active: Bool = false,action: @escaping () -> Void) -> some View {
         Button(action:action) {
             Image(systemName:icon).font(primary ? .title3.weight(.semibold) : .subheadline.weight(.semibold))
-                .foregroundStyle(active ? mint : (primary ? Color.white : Color.white.opacity(0.64)))
+                .foregroundStyle(active ? leaf : (primary ? Color.white : Color.white.opacity(0.64)))
                 .frame(width:44,height:44).contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -477,7 +482,7 @@ struct NowPlaying: View {
             .navigationTitle("Up Next")
             .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { queueOpen = false } } }
         }
-        .tint(mint)
+        .tint(leaf)
     }
 }
 
@@ -513,7 +518,7 @@ struct AlbumBackdrop: View {
                         .scaleEffect(1.22)
                         .blur(radius:48,opaque:true)
                 } else {
-                    RadialGradient(colors:[mint.opacity(0.25),ink],center:.topLeading,
+                    RadialGradient(colors:[leaf.opacity(0.25),ink],center:.topLeading,
                                    startRadius:0,endRadius:max(geo.size.width,geo.size.height)*0.9)
                 }
                 LinearGradient(colors:[.black.opacity(max(0,opacity-0.18)),.black.opacity(opacity)],
@@ -570,7 +575,7 @@ struct LyricsScreen: View {
                         VStack(spacing:10) {
                             Image(systemName:"quote.bubble")
                                 .font(.title)
-                                .foregroundStyle(mint)
+                                .foregroundStyle(leaf)
                                 .accessibilityHidden(true)
                             Text("No lyrics yet").font(.title2.bold())
                             Text("Find a match or import your own lyrics.")
@@ -640,13 +645,13 @@ struct LyricsScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:18) {
+                    let now = p.position*song.scale+song.offset
                     ForEach(p.lines) { line in
                         Button { p.seek((line.time-song.offset)/song.scale) } label: {
-                            Text(line.words)
-                                .font(.system(size:horizontalSizeClass == .regular ? lyricSize*1.14 : lyricSize,weight:.bold))
+                            lyricText(line,now:now,active:active == line.id,
+                                      size:horizontalSizeClass == .regular ? lyricSize*1.14 : lyricSize,weight:.bold)
                                 .lineSpacing(4)
                                 .multilineTextAlignment(.leading)
-                                .foregroundStyle(active == line.id ? Color.white : Color.white.opacity(0.61))
                                 .frame(maxWidth:.infinity,alignment:.leading)
                                 .padding(.vertical,4)
                                 .contentShape(Rectangle())
@@ -694,7 +699,7 @@ struct LyricsScreen: View {
                 Divider().frame(height:24).overlay(.white.opacity(0.12))
                 Button { follow.toggle() } label: {
                     Image(systemName:follow ? "location.fill" : "location")
-                        .foregroundStyle(follow ? mint : .white)
+                        .foregroundStyle(follow ? leaf : .white)
                         .frame(minWidth:44,minHeight:44)
                 }
                 .accessibilityLabel("Follow current lyric")
@@ -708,5 +713,118 @@ struct LyricsScreen: View {
         .shrubGlass(radius:30)
         .padding(.top,8)
         .padding(.bottom,8)
+    }
+}
+
+// Builds styled text for a lyric line. Word-synced lines highlight each word as it starts.
+func lyricText(_ line: Line, now: Double, active: Bool, size: CGFloat, weight: Font.Weight) -> Text {
+    let font = Font.system(size:size,weight:weight)
+    if !active || line.parts.isEmpty {
+        return Text(line.words).font(font)
+            .foregroundColor(active ? Color.white : Color.white.opacity(0.61))
+    }
+    let count = sungWordCount(line,at:now)
+    var out = Text(verbatim:"")
+    for (i, word) in line.parts.enumerated() {
+        out = out + Text(word.text).font(font)
+            .foregroundColor(i < count ? Color.white : Color.white.opacity(0.42))
+    }
+    return out
+}
+
+// Thin seek bar with a small round knob.
+struct SeekBar: View {
+    let value: Double
+    let range: Double
+    let onSeek: (Double) -> Void
+    @State private var dragging = false
+    @State private var dragValue: Double?
+    private let trackHeight: CGFloat = 3
+    private let knob: CGFloat = 10
+
+    init(value: Double, range: Double, onSeek: @escaping (Double) -> Void) {
+        self.value = value
+        self.range = range
+        self.onSeek = onSeek
+    }
+
+    var body: some View {
+        let limit = max(0.01,range)
+        let shown = min(max(0,dragValue ?? value),limit)
+        let fraction = CGFloat(min(1,max(0,shown/limit)))
+        GeometryReader { geo in
+            let inset = knob/2 + 1
+            let usable = max(1,geo.size.width - inset*2)
+            ZStack(alignment:.leading) {
+                Capsule().fill(.white.opacity(0.20))
+                    .frame(width:usable,height:trackHeight).offset(x:inset)
+                Capsule().fill(leaf)
+                    .frame(width:max(trackHeight,usable*fraction),height:trackHeight).offset(x:inset)
+                Circle().fill(.white)
+                    .frame(width:knob,height:knob)
+                    .shadow(color:.black.opacity(0.35),radius:2,y:1)
+                    .offset(x:inset + usable*fraction - knob/2)
+            }
+            .frame(width:geo.size.width,height:geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0)
+                .onChanged { g in
+                    dragging = true
+                    let f = min(1,max(0,(g.location.x - inset)/usable))
+                    dragValue = Double(f)*limit
+                }
+                .onEnded { g in
+                    let f = min(1,max(0,(g.location.x - inset)/usable))
+                    dragValue = nil
+                    dragging = false
+                    onSeek(Double(f)*limit)
+                })
+        }
+        .frame(height:28)
+        .animation(.easeOut(duration:0.12),value:dragging)
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue(clock(shown))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onSeek(min(limit,shown + 5))
+            case .decrement: onSeek(max(0,shown - 5))
+            @unknown default: break
+            }
+        }
+    }
+}
+
+// Current lyric line shown under the album art in Now Playing. Old lines fade out.
+struct CurrentLyric: View {
+    @EnvironmentObject private var p: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let song: Song
+
+    private var now: Double { p.position*song.scale+song.offset }
+    private var shown: Line? {
+        guard let index = activeLine(p.lines,at:now) else { return nil }
+        let line = p.lines[index]
+        return now < lineEnd(p.lines,at:index,duration:song.length) ? line : nil
+    }
+
+    var body: some View {
+        let current = shown
+        ZStack {
+            if let line = current {
+                lyricText(line,now:now,active:true,size:18,weight:.semibold)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .lineSpacing(2)
+                    .padding(.horizontal,4)
+                    .id(line.id)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth:.infinity)
+        .frame(height:50)
+        .animation(reduceMotion ? nil : .easeInOut(duration:0.45),value:current?.id)
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(current?.words ?? "")
     }
 }
