@@ -159,9 +159,10 @@ struct NowPlaying: View {
     var body: some View {
         GeometryReader { geo in
             if let s = p.song {
-                let wide = geo.size.width > 660 && geo.size.height > 490
+                let compact = geo.size.height < 490 && geo.size.width > 510
+                let wide = geo.size.width > 660 && !compact
                 let words = wide || showWords
-                let size = max(110,min(geo.size.width-60,wide ? geo.size.width*0.39 : 420,geo.size.height-365))
+                let size: CGFloat = compact ? min(geo.size.width*0.32,max(100,geo.size.height-100)) : max(110,min(geo.size.width-60,wide ? geo.size.width*0.39 : 420,geo.size.height-365))
                 ScrollView {
                 VStack(spacing:16) {
                     HStack {
@@ -173,13 +174,15 @@ struct NowPlaying: View {
                         Spacer()
                         Button { edit = s } label: { Image(systemName:"slider.horizontal.3").padding(10) }
                     }
+                    let layout = compact ? AnyLayout(HStackLayout(spacing:20)) : AnyLayout(VStackLayout(spacing:16))
+                    layout {
                     HStack(spacing:24) {
                         if wide || !words {
                             Sleeve(song:s).frame(width:size,height:size).clipShape(.rect(cornerRadius:19)).shadow(radius:22,y:12)
                         }
                         if words { LyricsPanel(song:s) { edit = s }.id(s.id) }
-                    }.frame(height:max(size,geo.size.height-365))
-                    VStack(spacing:12) {
+                    }.frame(width:compact ? size : nil,height:compact ? size : max(size,geo.size.height-365))
+                    VStack(spacing:compact ? 5 : 12) {
                         HStack {
                             VStack(alignment:.leading) {
                                 Text(s.title).font(.title2.bold())
@@ -191,7 +194,7 @@ struct NowPlaying: View {
                         Slider(value:Binding(get:{ min(p.position,s.length) },set:{ p.seek($0) }),in:0...s.length)
                         HStack { Text(clock(p.position)); Spacer(); Text(clock(s.length)) }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         HStack {
-                            Button { p.shuffle.toggle() } label: { Image(systemName:"shuffle").foregroundStyle(p.shuffle ? mint : .secondaryColor) }
+                            Button { p.shuffle.toggle() } label: { Image(systemName:"shuffle").foregroundStyle(p.shuffle ? mint : .gray) }
                             Spacer()
                             Button { p.skip(-1) } label: { Image(systemName:"backward.fill") }
                             Spacer()
@@ -199,10 +202,11 @@ struct NowPlaying: View {
                             Spacer()
                             Button { p.skip(1) } label: { Image(systemName:"forward.fill") }
                             Spacer()
-                            Button { p.looping.toggle() } label: { Image(systemName:"repeat.1").foregroundStyle(p.looping ? mint : .secondaryColor) }
-                        }.font(.title2).tint(.white)
+                            Button { p.looping.toggle() } label: { Image(systemName:"repeat.1").foregroundStyle(p.looping ? mint : .gray) }
+                        }.font(.title2).tint(.white).dynamicTypeSize(...DynamicTypeSize.xLarge)
                         if !wide { Button(showWords ? "Artwork" : "Lyrics") { showWords.toggle() }.font(.headline).padding(6) }
                     }.frame(maxWidth:520)
+                    }
                 }.padding(.horizontal,geo.size.width < 350 ? 12 : 22).padding(.vertical,18).frame(maxWidth:.infinity,minHeight:geo.size.height)
                 }.scrollBounceBehavior(.basedOnSize)
                 .background(LinearGradient(colors:[Color(hue:Double(s.id.uuid.0)/255,saturation:0.4,brightness:0.28),ink],startPoint:.topLeading,endPoint:.bottom).ignoresSafeArea())
