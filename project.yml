@@ -1,0 +1,23 @@
+name: ShrubMusic
+targets:
+  ShrubMusic:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ShrubMusic.swiftpm
+        excludes:
+          - Package.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zoinkdoggie94.shrubmusic.offline
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    info:
+      path: Generated/Info.plist
+      properties:
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
