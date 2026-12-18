@@ -42,7 +42,6 @@ struct Library: View {
     @State var query = ""
     @State var favorites = false
     @State var picking = false
-    @State private var pendingImport: [URL] = []
     @State var expanded = false
     @State var deleting: Song?
     var filtered: [Song] {
@@ -144,23 +143,20 @@ struct Library: View {
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(ink.ignoresSafeArea())
-        .sheet(isPresented:$picking,onDismiss:finishImport) {
+        .sheet(isPresented:$picking) {
             AudioImportPicker { urls in
-                pendingImport = urls
                 picking = false
+                guard !urls.isEmpty else { return }
+                // Import this callback's URLs directly. UIKit and SwiftUI can
+                // report sheet dismissal before the picker calls its delegate.
+                Task { await p.add(urls) }
             }
         }
         .confirmationDialog("Delete this copy?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { item in
             Button("Delete "+item.title,role:.destructive) { p.remove(item) }
         }
-        .sheet(isPresented:$expanded) { NowPlaying().presentationDragIndicator(.visible).tint(mint) }
-        .alert("ShrubMusic",isPresented:Binding(get:{ !p.message.isEmpty && !expanded },set:{ if !$0 { p.message = "" } })) { Button("OK") {} } message: { Text(p.message) }
-    }
-    private func finishImport() {
-        let urls = pendingImport
-        pendingImport = []
-        guard !urls.isEmpty else { return }
-        Task { await p.add(urls) }
+        .fullScreenCover(isPresented:$expanded) { NowPlaying().tint(mint) }
+        .alert("ShrubMusic",isPresented:Binding(get:{ !p.message.isEmpty && !expanded && !picking },set:{ if !$0 { p.message = "" } })) { Button("OK") {} } message: { Text(p.message) }
     }
 }
 
@@ -211,17 +207,20 @@ struct NowPlaying: View {
                 let compact = geo.size.height < 490 && geo.size.width > 510
                 let wide = geo.size.width > 660 && !compact
                 let words = wide || showWords
-                let size: CGFloat = compact ? min(geo.size.width*0.32,max(100,geo.size.height-100)) : max(110,min(geo.size.width-60,wide ? geo.size.width*0.39 : 420,geo.size.height-365))
+                let size: CGFloat = compact ? min(geo.size.width*0.32,max(100,geo.size.height-100)) : max(110,min(geo.size.width-60,wide ? min(geo.size.width*0.39,420) : 420,geo.size.height-365))
                 ScrollView {
                 VStack(spacing:16) {
                     HStack {
                         Button { dismiss() } label: { Image(systemName:"chevron.down").padding(10) }
+                            .accessibilityLabel("Close Now Playing")
                         Spacer()
                         Button { queueOpen = true } label: {
                             Label("Up next",systemImage:"text.line.first.and.arrowtriangle.forward").font(.subheadline.bold())
                         }
                         Spacer()
-                        Button { edit = s } label: { Image(systemName:"slider.horizontal.3").padding(10) }
+                        Button { edit = s } label: {
+                            Label("Find lyrics",systemImage:"magnifyingglass").font(.subheadline.bold())
+                        }
                     }
                     let layout = compact ? AnyLayout(HStackLayout(spacing:20)) : AnyLayout(VStackLayout(spacing:16))
                     layout {
@@ -256,7 +255,7 @@ struct NowPlaying: View {
                         if !wide { Button(showWords ? "Artwork" : "Lyrics") { showWords.toggle() }.font(.headline).padding(6) }
                     }.frame(maxWidth:520)
                     }
-                }.padding(.horizontal,geo.size.width < 350 ? 12 : 22).padding(.vertical,18).frame(maxWidth:.infinity,minHeight:geo.size.height)
+                }.padding(.horizontal,geo.size.width < 350 ? 12 : 22).padding(.vertical,18).frame(maxWidth:1100).frame(maxWidth:.infinity,minHeight:geo.size.height)
                 }.scrollBounceBehavior(.basedOnSize)
                 .background(LinearGradient(colors:[Color(hue:Double(s.id.uuid.0)/255,saturation:0.4,brightness:0.28),ink],startPoint:.topLeading,endPoint:.bottom).ignoresSafeArea())
             }
