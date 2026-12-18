@@ -63,21 +63,74 @@ func lookup(_ query: String, song: Song) async throws -> [Hit] {
 
 func recognize(_ url: URL) async throws -> (String,String) {
     let file = try AVAudioFile(forReading:url)
-    let format = file.processingFormat
-    let generator = SHSignatureGenerator()
-    file.framePosition = min(file.length/4,Int64(format.sampleRate*25))
-    guard let buffer = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:8192) else { throw URLError(.cannotDecodeRawData) }
-    let start = file.framePosition
-    while file.framePosition-start < Int64(format.sampleRate*12) {
-        try file.read(into:buffer)
-        if buffer.frameLength == 0 { break }
-        try generator.append(buffer,at:nil)
+    let source = file.processingFormat
+    guard source.sampleRate > 0, file.length > 0,
+          let target = AVAudioFormat(standardFormatWithSampleRate:44_100,channels:1) else { throw URLError(.cannotDecodeContentData) }
+    let excerpt = min(file.length,AVAudioFramePosition(source.sampleRate * 12))
+    let maxStart = file.length - excerpt
+    let starts = [min(maxStart,file.length / 4),min(maxStart,file.length * 3 / 5),0]
+    var seen = Set<AVAudioFramePosition>()
+    for start in starts where seen.insert(start).inserted {
+        try Task.checkCancellation()
+        let generator = SHSignatureGenerator()
+        file.framePosition = start
+        let end = start + excerpt
+        if source.isEqual(target) {
+            guard let buffer = AVAudioPCMBuffer(pcmFormat:target,frameCapacity:8192) else { throw URLError(.cannotDecodeContentData) }
+            while file.framePosition < end {
+                try file.read(into:buffer,frameCount:AVAudioFrameCount(min(8192,end-file.framePosition)))
+                guard buffer.frameLength > 0 else { break }
+                try generator.append(buffer,at:nil)
+            }
+        } else {
+            guard let converter = AVAudioConverter(from:source,to:target),
+                  let output = AVAudioPCMBuffer(pcmFormat:target,frameCapacity:8192) else { throw URLError(.cannotDecodeContentData) }
+            var inputError: Error?
+            var done = false
+            while !done {
+                output.frameLength = 0
+                var conversionError: NSError?
+                let status = converter.convert(to:output,error:&conversionError) { requested, state in
+                    let count = min(AVAudioFramePosition(requested),end-file.framePosition)
+                    guard count > 0 else { state.pointee = .endOfStream; return nil }
+                    guard let input = AVAudioPCMBuffer(pcmFormat:source,frameCapacity:AVAudioFrameCount(count)) else {
+                        inputError = URLError(.cannotDecodeContentData)
+                        state.pointee = .endOfStream
+                        return nil
+                    }
+                    do {
+                        try file.read(into:input,frameCount:AVAudioFrameCount(count))
+                        guard input.frameLength > 0 else { state.pointee = .endOfStream; return nil }
+                        state.pointee = .haveData
+                        return input
+                    } catch {
+                        inputError = error
+                        state.pointee = .endOfStream
+                        return nil
+                    }
+                }
+                if let inputError { throw inputError }
+                if let conversionError { throw conversionError }
+                if output.frameLength > 0 { try generator.append(output,at:nil) }
+                switch status {
+                case .haveData: done = output.frameLength == 0
+                case .endOfStream, .inputRanDry: done = true
+                case .error: throw URLError(.cannotDecodeContentData)
+                @unknown default: throw URLError(.cannotDecodeContentData)
+                }
+            }
+        }
+        let session = SHSession()
+        switch await session.result(from:generator.signature()) {
+        case .match(let match):
+            if let item = match.mediaItems.first(where:{ !($0.title ?? "").isEmpty }), let title = item.title {
+                return (title,item.artist ?? "")
+            }
+        case .noMatch: continue
+        case .error(let error, _):
+            throw NSError(domain:"ShrubMusic.Shazam",code:2,userInfo:[NSLocalizedDescriptionKey:"Shazam couldn’t finish: " + error.localizedDescription + " Shazam requires signing with an Apple App ID that has ShazamKit enabled."])
+        @unknown default: continue
+        }
     }
-    let session = SHSession()
-    switch await session.result(from:generator.signature()) {
-    case .match(let match):
-        if let item = match.mediaItems.first, let title = item.title { return (title,item.artist ?? "") }
-    default: break
-    }
-    throw NSError(domain:"Music",code:1,userInfo:[NSLocalizedDescriptionKey:"No match. Try searching by title."])
+    throw NSError(domain:"ShrubMusic.Shazam",code:1,userInfo:[NSLocalizedDescriptionKey:"Shazam didn’t recognize this track. Search for its title and artist instead."])
 }
