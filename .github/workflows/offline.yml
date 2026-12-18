@@ -4,25 +4,38 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
+concurrency:
+  group: offline-release
+  cancel-in-progress: false
 jobs:
-  build:
+  release:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - run: bash Tests/check.sh
-      - run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
-          xcodegen generate
-          xcodebuild -project ShrubMusic.xcodeproj -scheme ShrubMusic -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+        with:
+          persist-credentials: false
+      - name: Test lyrics and track matching
+        run: bash Tests/check.sh
+      - name: Build the checked-in Xcode project
+        run: |
+          xcodebuild -project ShrubMusic.xcodeproj -scheme ShrubMusic -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
+      - name: Package and verify device executable
+        run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ShrubMusic.app Payload/
           test -x Payload/ShrubMusic.app/ShrubMusic
-          file Payload/ShrubMusic.app/ShrubMusic
           lipo Payload/ShrubMusic.app/ShrubMusic -verify_arch arm64
-          zip -qr ShrubMusic-unsigned.ipa Payload
-          unzip -t ShrubMusic-unsigned.ipa
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ShrubMusic-unsigned
-          path: ShrubMusic-unsigned.ipa
+          plutil -lint Payload/ShrubMusic.app/Info.plist
+          zip -qr ShrubMusic.ipa Payload
+          unzip -t ShrubMusic.ipa
+      - name: Publish and verify GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" ShrubMusic.ipa --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "ShrubMusic Offline · Build $GITHUB_RUN_NUMBER" --notes "Unsigned iPhone and iPad app for iOS 17 or later. Sign ShrubMusic.ipa before installing." --latest
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern ShrubMusic.ipa --dir verify
+          cmp ShrubMusic.ipa verify/ShrubMusic.ipa
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets,isDraft
