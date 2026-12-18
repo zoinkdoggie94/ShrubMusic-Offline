@@ -17,7 +17,11 @@ jobs:
           xcodebuild -project ShrubMusic.xcodeproj -scheme ShrubMusic -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ShrubMusic.app Payload/
+          test -x Payload/ShrubMusic.app/ShrubMusic
+          file Payload/ShrubMusic.app/ShrubMusic
+          lipo Payload/ShrubMusic.app/ShrubMusic -verify_arch arm64
           zip -qr ShrubMusic-unsigned.ipa Payload
+          unzip -t ShrubMusic-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: ShrubMusic-unsigned

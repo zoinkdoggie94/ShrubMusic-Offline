@@ -5,9 +5,10 @@ targets:
     platform: iOS
     deploymentTarget: "17.0"
     sources:
-      - path: ShrubMusic.swiftpm
-        excludes:
-          - Package.swift
+      - path: ShrubMusic.swiftpm/Music.swift
+      - path: ShrubMusic.swiftpm/Lyrics.swift
+      - path: ShrubMusic.swiftpm/Editor.swift
+      - path: ShrubMusic.swiftpm/Player.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zoinkdoggie94.shrubmusic.offline
@@ -20,4 +21,4 @@ targets:
       path: Generated/Info.plist
       properties:
         UIBackgroundModes: [audio]
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
