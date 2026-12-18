@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 let mint = Color(red:0.67,green:0.95,blue:0.74)
 let ink = Color(red:0.055,green:0.063,blue:0.068)
@@ -41,6 +42,7 @@ struct Library: View {
     @State var query = ""
     @State var favorites = false
     @State var picking = false
+    @State private var pendingImport: [URL] = []
     @State var expanded = false
     @State var deleting: Song?
     var filtered: [Song] {
@@ -120,8 +122,10 @@ struct Library: View {
                             }
                         }
                     }
-                }.padding(22).frame(maxWidth:950)
-            }.background(ink.ignoresSafeArea())
+                }.padding(22).frame(maxWidth:950).frame(maxWidth:.infinity)
+            }
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(ink.ignoresSafeArea())
             .safeAreaInset(edge:.bottom) {
                 if let s = p.song {
                     HStack {
@@ -138,15 +142,60 @@ struct Library: View {
                 }
             }
         }
-        .fileImporter(isPresented:$picking,allowedContentTypes:[.audio],allowsMultipleSelection:true) { result in
-            do { let urls = try result.get(); Task { await p.add(urls) } }
-            catch { p.message = error.localizedDescription }
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(ink.ignoresSafeArea())
+        .sheet(isPresented:$picking,onDismiss:finishImport) {
+            AudioImportPicker { urls in
+                pendingImport = urls
+                picking = false
+            }
         }
         .confirmationDialog("Delete this copy?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { item in
             Button("Delete "+item.title,role:.destructive) { p.remove(item) }
         }
         .sheet(isPresented:$expanded) { NowPlaying().presentationDragIndicator(.visible).tint(mint) }
         .alert("ShrubMusic",isPresented:Binding(get:{ !p.message.isEmpty && !expanded },set:{ if !$0 { p.message = "" } })) { Button("OK") {} } message: { Text(p.message) }
+    }
+    private func finishImport() {
+        let urls = pendingImport
+        pendingImport = []
+        guard !urls.isEmpty else { return }
+        Task { await p.add(urls) }
+    }
+}
+
+// Use import (copy) mode: Files hands us temporary local copies, not
+// in-place references to documents owned by a Files provider.
+@MainActor
+private struct AudioImportPicker: UIViewControllerRepresentable {
+    let didFinish: ([URL]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(didFinish:didFinish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[.audio],asCopy:true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.didFinish = didFinish
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var didFinish: ([URL]) -> Void
+
+        init(didFinish: @escaping ([URL]) -> Void) { self.didFinish = didFinish }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            didFinish(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            didFinish([])
+        }
     }
 }
 
