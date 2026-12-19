@@ -1,9 +1,16 @@
 import SwiftUI
+import Foundation
 import UniformTypeIdentifiers
 import UIKit
 
 let leaf = Color(red:0.18,green:0.62,blue:0.38)
-let ink = Color(red:0.055,green:0.063,blue:0.068)
+let leafLight = Color(red:0.33,green:0.80,blue:0.53)
+let ink = Color(red:0.047,green:0.055,blue:0.062)
+
+func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+    UIImpactFeedbackGenerator(style:style).impactOccurred()
+}
+func hapticSuccess() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
 
 @main struct ShrubMusic: App {
     @StateObject var player = Player()
@@ -17,25 +24,42 @@ let ink = Color(red:0.055,green:0.063,blue:0.068)
 struct Sleeve: View {
     let song: Song
     @State private var art: UIImage?
+    private var artKey: String { "\(song.id.uuidString)-\(song.artVersion ?? 0)" }
     var body: some View {
         Color.clear.aspectRatio(1,contentMode:.fit).overlay {
-            if let art { Image(uiImage:art).resizable().scaledToFill() }
-            else {
-                let hue = Double(song.id.uuid.0)/255
-                Color(hue:hue,saturation:0.5,brightness:0.48)
-                Canvas { ctx,size in
-                    let w = size.width
-                    for i in 0..<16 {
-                        let x = CGFloat(i)*w/21
-                        let rect = CGRect(x:x-w*0.32,y:w*0.15-x*0.35,width:w*0.83,height:w*1.13)
-                        ctx.stroke(Path(ellipseIn:rect),with:.color(.white.opacity(0.52)),lineWidth:w/145)
-                    }
+            ZStack {
+                placeholder
+                if let art {
+                    Image(uiImage:art).resizable().scaledToFill()
+                        .id(artKey)
+                        .transition(.opacity)
                 }
             }
-        }.clipped()
-        .task(id:song.id) { art = UIImage(contentsOfFile:song.cover.path) }
+        }
+        .clipped()
+        .animation(.easeInOut(duration:0.35),value:art)
+        .task(id:artKey) {
+            let loaded = UIImage(contentsOfFile:song.cover.path)
+            art = loaded
+        }
+    }
+    private var placeholder: some View {
+        let hue = Double(song.id.uuid.0)/255
+        return ZStack {
+            Color(hue:hue,saturation:0.5,brightness:0.48)
+            Canvas { ctx,size in
+                let w = size.width
+                for i in 0..<16 {
+                    let x = CGFloat(i)*w/21
+                    let rect = CGRect(x:x-w*0.32,y:w*0.15-x*0.35,width:w*0.83,height:w*1.13)
+                    ctx.stroke(Path(ellipseIn:rect),with:.color(.white.opacity(0.52)),lineWidth:w/145)
+                }
+            }
+        }
     }
 }
+
+// MARK: - Library
 
 struct Library: View {
     enum Sort: String, CaseIterable, Identifiable {
@@ -52,7 +76,13 @@ struct Library: View {
 
     private var filtered: [Song] {
         let term = query.trimmingCharacters(in:.whitespacesAndNewlines)
-        let matches = p.songs.filter { (!favorites || $0.favorite) && (term.isEmpty || $0.query.localizedCaseInsensitiveContains(term)) }
+        let matches = p.songs.filter { song in
+            guard !favorites || song.favorite else { return false }
+            guard !term.isEmpty else { return true }
+            return song.title.localizedCaseInsensitiveContains(term)
+                || song.artist.localizedCaseInsensitiveContains(term)
+                || song.albumName.localizedCaseInsensitiveContains(term)
+        }
         switch sort {
         case .recent: return matches
         case .title: return matches.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -64,28 +94,35 @@ struct Library: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:17) {
-                header
-                if p.songs.isEmpty { emptyLibrary }
-                else {
-                    searchField
-                    filters
-                    songList
+        ZStack {
+            background
+            ScrollView {
+                VStack(alignment:.leading,spacing:18) {
+                    header
+                    if p.songs.isEmpty { emptyLibrary }
+                    else {
+                        searchField
+                        filters
+                        songList
+                    }
                 }
+                .padding(.horizontal,22)
+                .padding(.top,18)
+                .padding(.bottom,30)
+                .frame(maxWidth:860)
+                .frame(maxWidth:.infinity)
             }
-            .padding(.horizontal,22)
-            .padding(.top,22)
-            .padding(.bottom,30)
-            .frame(maxWidth:860)
-            .frame(maxWidth:.infinity)
+            .scrollDismissesKeyboard(.interactively)
         }
-        .scrollDismissesKeyboard(.interactively)
         .frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(ink.ignoresSafeArea())
         .safeAreaInset(edge:.bottom,spacing:4) {
-            if let song = p.song { miniPlayer(song) }
+            if let song = p.song {
+                MiniPlayer(song:song) { expanded = true }
+                    .transition(.move(edge:.bottom).combined(with:.opacity))
+            }
         }
+        .animation(.spring(response:0.45,dampingFraction:0.85),value:p.current)
+        .animation(.easeInOut(duration:0.25),value:p.songs.isEmpty)
         .sheet(isPresented:$picking) {
             AudioImportPicker { urls in
                 picking = false
@@ -102,67 +139,99 @@ struct Library: View {
         } message: { Text(p.message) }
     }
 
+    private var background: some View {
+        ZStack {
+            ink
+            RadialGradient(colors:[leaf.opacity(0.17),ink.opacity(0)],center:.top,startRadius:0,endRadius:430)
+        }
+        .ignoresSafeArea()
+    }
+
     private var header: some View {
-        HStack(alignment:.center) {
+        HStack(alignment:.center,spacing:10) {
             VStack(alignment:.leading,spacing:4) {
                 Label("SHRUBMUSIC",systemImage:"leaf.fill")
-                    .font(.caption.weight(.semibold)).tracking(1.6).foregroundStyle(leaf)
+                    .font(.caption.weight(.bold)).tracking(1.8).foregroundStyle(leafLight)
                 Text("Library").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 if !p.songs.isEmpty {
                     Text(p.songs.count == 1 ? "1 song on this device" : "\(p.songs.count) songs on this device")
                         .font(.subheadline).foregroundStyle(.secondary)
+                        .contentTransition(.numericText())
                 }
             }
             Spacer(minLength:8)
-            Button { picking = true } label: {
+            if !p.songs.isEmpty {
+                Button { haptic(); p.playRandom() } label: {
+                    Image(systemName:"shuffle").font(.subheadline.weight(.semibold))
+                        .frame(width:44,height:44).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle())
+                .shrubGlass(radius:22,interactive:true)
+                .accessibilityLabel("Shuffle all songs")
+            }
+            Button { haptic(); picking = true } label: {
                 HStack(spacing:8) {
                     if p.importing { ProgressView().controlSize(.small) }
                     else { Image(systemName:"plus") }
                     Text(p.importing ? "Importing…" : "Import")
                 }
                 .font(.subheadline.weight(.semibold)).padding(.horizontal,14).frame(minHeight:44)
-                .shrubGlass(radius:22,interactive:true)
+                .contentShape(Capsule())
             }
-            .buttonStyle(.plain).disabled(p.importing)
+            .buttonStyle(PressStyle())
+            .shrubGlass(radius:22,interactive:true)
+            .disabled(p.importing)
         }
         .padding(.bottom,4)
     }
 
     private var emptyLibrary: some View {
-        VStack(spacing:14) {
-            Image(systemName:"music.note.list").font(.largeTitle.weight(.semibold))
-                .foregroundStyle(leaf).frame(width:72,height:72)
-                .background(leaf.opacity(0.13),in:RoundedRectangle(cornerRadius:22))
-            Text("Your music, offline").font(.title2.bold())
-            Text("Import songs from Files. They’ll stay on this device so you can listen anywhere.")
-                .font(.subheadline).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center).frame(maxWidth:300)
-            Button { picking = true } label: {
-                Text("Choose audio files").font(.subheadline.weight(.semibold))
-                    .padding(.horizontal,16).frame(minHeight:44).shrubGlass(radius:22,interactive:true)
+        VStack(spacing:16) {
+            ZStack {
+                Circle().fill(LinearGradient(colors:[leaf.opacity(0.38),leaf.opacity(0.08)],startPoint:.topLeading,endPoint:.bottomTrailing))
+                Image(systemName:"music.note.list").font(.system(size:28,weight:.semibold)).foregroundStyle(leafLight)
             }
-            .buttonStyle(.plain).disabled(p.importing)
+            .frame(width:84,height:84)
+            .overlay(Circle().strokeBorder(.white.opacity(0.10),lineWidth:1))
+            Text("Your music, offline").font(.title2.bold())
+            Text("Import songs from Files. They stay on this device, and missing artwork, album and artist details fill in automatically.")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).frame(maxWidth:320)
+            Button { haptic(); picking = true } label: {
+                Label("Choose audio files",systemImage:"plus").font(.subheadline.weight(.semibold))
+                    .padding(.horizontal,18).frame(minHeight:48).contentShape(Capsule())
+            }
+            .buttonStyle(PressStyle())
+            .shrubGlass(radius:24,interactive:true)
+            .disabled(p.importing)
         }
-        .padding(28).frame(maxWidth:.infinity)
-        .background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:24))
+        .padding(30).frame(maxWidth:.infinity)
+        .background(Color.white.opacity(0.045),in:RoundedRectangle(cornerRadius:26,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:26,style:.continuous).strokeBorder(.white.opacity(0.06),lineWidth:1))
     }
 
     private var searchField: some View {
         HStack(spacing:10) {
             Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField("Search songs or artists",text:$query).autocorrectionDisabled()
+            TextField("Search songs, artists or albums",text:$query).autocorrectionDisabled().submitLabel(.search)
             if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary).frame(width:44,height:44)
-                }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                Button { query = ""; haptic(.rigid) } label: {
+                    Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width:40,height:40).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.86))
+                .accessibilityLabel("Clear search")
+                .transition(.opacity.combined(with:.scale))
             }
         }
-        .font(.body).padding(.horizontal,14).frame(minHeight:46)
-        .background(Color.white.opacity(0.07),in:RoundedRectangle(cornerRadius:15))
+        .font(.body).padding(.leading,14).padding(.trailing,query.isEmpty ? 14 : 4).frame(minHeight:48)
+        .background(Color.white.opacity(0.07),in:RoundedRectangle(cornerRadius:16,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:16,style:.continuous).strokeBorder(.white.opacity(0.06),lineWidth:1))
+        .animation(.easeInOut(duration:0.18),value:query.isEmpty)
     }
 
     private var filters: some View {
-        HStack(spacing:4) {
+        HStack(spacing:6) {
             filter("All songs",selected:!favorites) { favorites = false }
             filter("Favorites",selected:favorites) { favorites = true }
             Spacer(minLength:0)
@@ -171,22 +240,29 @@ struct Library: View {
                     ForEach(Sort.allCases) { option in Text(option.rawValue).tag(option) }
                 }
             } label: {
-                Image(systemName:"arrow.up.arrow.down").font(.subheadline.weight(.semibold)).frame(width:44,height:44)
+                Image(systemName:"arrow.up.arrow.down").font(.subheadline.weight(.semibold))
+                    .frame(width:44,height:44).contentShape(Circle())
             }
             .accessibilityLabel("Sort songs")
             .accessibilityValue(sort.rawValue)
         }
     }
 
-    private func filter(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action:action) {
+    private func filter(_ title: String,selected: Bool,action: @escaping () -> Void) -> some View {
+        Button {
+            haptic(.soft)
+            action()
+        } label: {
             Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                .padding(.horizontal,12).frame(minHeight:44)
-                .foregroundStyle(selected ? leaf : Color.white.opacity(0.70))
-                .background(selected ? leaf.opacity(0.13) : Color.clear,in:Capsule())
+                .padding(.horizontal,13).frame(minHeight:44)
+                .foregroundStyle(selected ? leafLight : Color.white.opacity(0.70))
+                .background(selected ? leaf.opacity(0.20) : Color.clear,in:Capsule())
+                .overlay(Capsule().strokeBorder(selected ? leaf.opacity(0.35) : Color.clear,lineWidth:1))
+                .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle(scale:0.95))
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .animation(.spring(response:0.3,dampingFraction:0.8),value:selected)
     }
 
     private var songList: some View {
@@ -195,79 +271,145 @@ struct Library: View {
             if songs.isEmpty {
                 ContentUnavailableView(favorites && query.isEmpty ? "No favorites yet" : "No songs found",
                     systemImage:favorites ? "heart" : "magnifyingglass",
-                    description:Text(query.isEmpty ? "Save tracks using the heart in Now Playing." : "Try a different song title or artist."))
+                    description:Text(query.isEmpty ? "Save tracks using the heart in Now Playing." : "Try a different song title, artist or album."))
+                    .padding(.vertical,10)
             } else {
                 ForEach(songs) { song in
-                    if song.id != songs.first?.id { Divider().padding(.leading,68) }
+                    if song.id != songs.first?.id { Divider().padding(.leading,72).opacity(0.6) }
                     songRow(song)
+                        .transition(.opacity)
                 }
             }
         }
-        .background(Color.white.opacity(0.04),in:RoundedRectangle(cornerRadius:19))
+        .background(Color.white.opacity(0.04),in:RoundedRectangle(cornerRadius:22,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:22,style:.continuous).strokeBorder(.white.opacity(0.05),lineWidth:1))
+        .animation(.easeInOut(duration:0.22),value:favorites)
+        .animation(.easeInOut(duration:0.2),value:sort)
+    }
+
+    private func subtitle(_ song: Song) -> String {
+        var parts = [song.artist.isEmpty ? "Unknown artist" : song.artist]
+        if !song.albumName.isEmpty { parts.append(song.albumName) }
+        return parts.joined(separator:" • ")
     }
 
     private func songRow(_ song: Song) -> some View {
-        HStack(spacing:4) {
+        let isCurrent = p.current == song.id
+        return HStack(spacing:2) {
             Button {
-                if p.current != song.id { p.play(song) }
-                expanded = p.current == song.id
+                if p.current != song.id {
+                    haptic()
+                    p.play(song)
+                    expanded = true
+                } else {
+                    expanded = true
+                }
             } label: {
-                HStack(spacing:12) {
-                    Sleeve(song:song).frame(width:44,height:44).clipShape(.rect(cornerRadius:9))
+                HStack(spacing:13) {
+                    Sleeve(song:song).frame(width:48,height:48).clipShape(.rect(cornerRadius:11))
+                        .shadow(color:.black.opacity(0.3),radius:5,y:2)
                     VStack(alignment:.leading,spacing:3) {
                         Text(song.title).font(.body.weight(.semibold))
-                            .foregroundStyle(p.current == song.id ? leaf : Color.white)
-                        Text(song.artist.isEmpty ? "Unknown artist" : song.artist).font(.subheadline).foregroundStyle(.secondary)
+                            .foregroundStyle(isCurrent ? leafLight : Color.white)
+                        Text(subtitle(song)).font(.subheadline).foregroundStyle(.secondary)
                     }.lineLimit(1)
                     Spacer(minLength:4)
-                    if p.current == song.id {
-                        Image(systemName:p.playing ? "waveform" : "pause.fill")
-                            .font(.caption.weight(.semibold)).foregroundStyle(leaf).accessibilityHidden(true)
+                    if isCurrent {
+                        PlayingBars(playing:p.playing).frame(width:16,height:14)
+                            .transition(.opacity.combined(with:.scale))
                     }
                     Text(clock(song.length)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.vertical,8)
                 .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }
+            .buttonStyle(RowPressStyle())
+            .accessibilityHint(isCurrent ? "Opens Now Playing" : "Plays this song")
             Menu {
-                Button { p.enqueue(song) } label: { Label("Add to queue",systemImage:"text.line.first.and.arrowtriangle.forward") }
+                Button { p.enqueue(song); haptic() } label: { Label("Add to queue",systemImage:"text.line.first.and.arrowtriangle.forward") }
                 Button {
-                    var copy = song; copy.favorite.toggle(); p.update(copy)
+                    var copy = song; copy.favorite.toggle(); p.update(copy); haptic()
                 } label: { Label(song.favorite ? "Remove from favorites" : "Add to favorites",systemImage:song.favorite ? "heart.slash" : "heart") }
                 Button(role:.destructive) { deleting = song } label: { Label("Delete local copy",systemImage:"trash") }
-            } label: { Image(systemName:"ellipsis").frame(width:44,height:44) }
+            } label: {
+                Image(systemName:"ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
+                    .frame(width:44,height:44).contentShape(Rectangle())
+            }
             .accessibilityLabel("Actions for \(song.title)")
         }
-        .padding(.leading,12).padding(.trailing,4).padding(.vertical,7)
+        .padding(.leading,12).padding(.trailing,2)
+        .background(isCurrent ? leaf.opacity(0.08) : Color.clear)
+        .animation(.easeInOut(duration:0.25),value:isCurrent)
     }
+}
 
-    private func miniPlayer(_ song: Song) -> some View {
-        VStack(spacing:6) {
+struct PlayingBars: View {
+    let playing: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval:1/20,paused:!playing)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment:.bottom,spacing:2) {
+                ForEach(0..<3,id:\.self) { i in
+                    let level = playing ? (0.45 + 0.55*abs(sin(t*5 + Double(i)*1.7))) : 0.45
+                    Capsule().fill(playing ? leafLight : Color.white.opacity(0.55))
+                        .frame(width:3,height:14*CGFloat(level))
+                }
+            }
+        }
+        .frame(width:16,height:14,alignment:.bottom)
+        .accessibilityHidden(true)
+    }
+}
+
+struct MiniPlayer: View {
+    @EnvironmentObject var p: Player
+    let song: Song
+    let open: () -> Void
+    var body: some View {
+        VStack(spacing:7) {
             HStack(spacing:6) {
-                Button { expanded = true } label: {
-                    HStack(spacing:10) {
-                        Sleeve(song:song).frame(width:42,height:42).clipShape(.rect(cornerRadius:9))
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(song.title).font(.subheadline.weight(.semibold))
-                            if !song.artist.isEmpty { Text(song.artist).font(.caption).foregroundStyle(.secondary) }
-                        }.lineLimit(1)
+                Button(action:open) {
+                    HStack(spacing:11) {
+                        Sleeve(song:song).frame(width:44,height:44).clipShape(.rect(cornerRadius:10))
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(song.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(song.artist.isEmpty ? "Unknown artist" : song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                         Spacer(minLength:4)
                     }
                     .frame(minHeight:44).contentShape(Rectangle())
-                }.accessibilityHint("Opens Now Playing")
-                Button { p.toggle() } label: {
-                    Image(systemName:p.playing ? "pause.fill" : "play.fill").frame(width:44,height:44)
-                }.accessibilityLabel(p.playing ? "Pause" : "Play")
-                Button { p.skip(1) } label: {
-                    Image(systemName:"forward.fill").frame(width:44,height:44)
-                }.accessibilityLabel("Next track")
+                }
+                .buttonStyle(RowPressStyle())
+                .accessibilityHint("Opens Now Playing")
+                Button { haptic(); p.toggle() } label: {
+                    Image(systemName:p.playing ? "pause.fill" : "play.fill")
+                        .font(.headline).contentTransition(.symbolEffect(.replace))
+                        .frame(width:44,height:44).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.85))
+                .animation(.snappy(duration:0.25),value:p.playing)
+                .accessibilityLabel(p.playing ? "Pause" : "Play")
+                Button { haptic(); p.skip(1) } label: {
+                    Image(systemName:"forward.fill").font(.headline).frame(width:44,height:44).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.85))
+                .accessibilityLabel("Next track")
             }
-            .buttonStyle(.plain).font(.headline)
-            ProgressView(value:song.length > 0 ? max(0,min(1,p.position/song.length)) : 0)
-                .progressViewStyle(.linear).tint(leaf).accessibilityHidden(true)
+            TimelineView(.periodic(from:.now,by:0.2)) { _ in
+                let fraction = song.length > 0 ? min(1,max(0,p.liveTime/song.length)) : 0
+                Capsule().fill(.white.opacity(0.16)).frame(height:2.5)
+                    .overlay(alignment:.leading) {
+                        GeometryReader { geo in
+                            Capsule().fill(leaf).frame(width:max(2.5,geo.size.width*CGFloat(fraction)))
+                        }
+                    }
+                    .animation(.linear(duration:0.2),value:fraction)
+            }
+            .frame(height:3)
         }
-        .padding(.horizontal,12).padding(.vertical,8)
-        .shrubGlass(radius:23,interactive:true)
+        .padding(.horizontal,13).padding(.vertical,10)
+        .shrubGlass(radius:24,interactive:true)
         .frame(maxWidth:610)
         .padding(.horizontal,14).padding(.bottom,5)
         .frame(maxWidth:.infinity)
@@ -309,10 +451,22 @@ private struct AudioImportPicker: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - Now Playing
+
 struct NowPlaying: View {
+    private enum Panel: Identifiable {
+        case queue
+        case edit(Song)
+        var id: String {
+            switch self {
+            case .queue: return "queue"
+            case .edit(let song): return "edit-" + song.id.uuidString
+            }
+        }
+    }
     @EnvironmentObject var p: Player
     @Environment(\.dismiss) private var dismiss
-    @State private var queueOpen = false
+    @State private var panel: Panel?
     @State private var showWords = false
     @State private var showRemaining = false
 
@@ -321,28 +475,32 @@ struct NowPlaying: View {
             if let song = p.song {
                 let split = geo.size.width >= 620 && (geo.size.width > geo.size.height || geo.size.width >= 1000)
                 let margin: CGFloat = geo.size.width < 400 ? 20 : 30
-                let lyricSpace: CGFloat = p.lines.isEmpty ? 0 : 58
+                let lyricSpace: CGFloat = p.lines.isEmpty ? 0 : 62
                 let coverSize = split
-                    ? max(140,min(geo.size.width*0.37,geo.size.height-110-lyricSpace,450))
-                    : max(118,min(geo.size.width-margin*2,max(150,geo.size.height-315-lyricSpace),460))
+                    ? max(140,min(geo.size.width*0.37,geo.size.height-120-lyricSpace,450))
+                    : max(118,min(geo.size.width-margin*2,max(150,geo.size.height-330-lyricSpace),460))
                 VStack(spacing:0) {
                     header
                         .frame(maxWidth:980)
                         .padding(.horizontal,margin)
-                        .padding(.vertical,8)
+                        .padding(.vertical,6)
                     ScrollView {
-                        let layout = split ? AnyLayout(HStackLayout(spacing:34)) : AnyLayout(VStackLayout(spacing:22))
+                        let layout = split ? AnyLayout(HStackLayout(spacing:34)) : AnyLayout(VStackLayout(spacing:20))
                         layout {
                             VStack(spacing:12) {
-                                Sleeve(song:song).frame(width:coverSize,height:coverSize).id(song.id)
-                                    .clipShape(.rect(cornerRadius:25))
-                                    .shadow(color:.black.opacity(0.38),radius:20,y:11)
+                                Sleeve(song:song)
+                                    .frame(width:coverSize,height:coverSize)
+                                    .clipShape(.rect(cornerRadius:26))
+                                    .shadow(color:.black.opacity(0.42),radius:24,y:12)
+                                    .overlay(RoundedRectangle(cornerRadius:26,style:.continuous).strokeBorder(.white.opacity(0.08),lineWidth:1))
                                     .accessibilityHidden(true)
                                 if !p.lines.isEmpty {
-                                    CurrentLyric(song:song).frame(width:coverSize)
+                                    CurrentLyric(song:song)
+                                        .frame(width:coverSize)
+                                        .transition(.opacity)
                                 }
                             }
-                            controls(song,tight:split && geo.size.height < 400)
+                            controls(song,tight:split && geo.size.height < 420)
                                 .frame(maxWidth:split ? 390 : min(460,geo.size.width-margin*2))
                         }
                         .padding(.horizontal,margin)
@@ -352,7 +510,8 @@ struct NowPlaying: View {
                     .scrollBounceBehavior(.basedOnSize)
                 }
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-                .background { AlbumBackdrop(song:song,opacity:0.70) }
+                .background { AlbumBackdrop(song:song,opacity:0.72) }
+                .animation(.easeInOut(duration:0.3),value:p.lines.isEmpty)
             } else {
                 VStack { header; Spacer() }
                     .padding(.horizontal,22)
@@ -364,99 +523,152 @@ struct NowPlaying: View {
             Button("OK") {}
         } message: { Text(p.message) }
         .fullScreenCover(isPresented:$showWords) { LyricsScreen() }
-        .sheet(isPresented:$queueOpen) { queueSheet }
+        .sheet(item:$panel) { item in
+            switch item {
+            case .queue: queueSheet
+            case .edit(let song): Editor(draft:song)
+            }
+        }
     }
 
     private var header: some View {
         ZStack {
-            Text("NOW PLAYING").font(.caption.weight(.semibold)).tracking(2)
-                .foregroundStyle(.white.opacity(0.76)).accessibilityAddTraits(.isHeader)
+            Text("NOW PLAYING").font(.caption.weight(.semibold)).tracking(2.2)
+                .foregroundStyle(.white.opacity(0.72)).accessibilityAddTraits(.isHeader)
             HStack {
-                Button { dismiss() } label: {
-                    Image(systemName:"chevron.down").font(.subheadline.weight(.semibold))
+                Button { haptic(); dismiss() } label: {
+                    Image(systemName:"chevron.down").font(.subheadline.weight(.bold))
                         .frame(width:46,height:46).contentShape(Circle())
                 }
-                .buttonStyle(.plain).shrubGlass(radius:23,interactive:true)
+                .buttonStyle(PressStyle(scale:0.9))
+                .shrubGlass(radius:23,interactive:true)
                 .accessibilityLabel("Close Now Playing")
                 Spacer()
             }
         }
     }
 
+    private func subtitle(_ song: Song) -> String {
+        var parts = [song.artist.isEmpty ? "Unknown artist" : song.artist]
+        if !song.albumName.isEmpty { parts.append(song.albumName) }
+        return parts.joined(separator:" • ")
+    }
+
     private func controls(_ song: Song,tight: Bool) -> some View {
-        VStack(spacing:tight ? 9 : 15) {
-            HStack(spacing:8) {
+        VStack(spacing:tight ? 10 : 16) {
+            HStack(alignment:.center,spacing:6) {
                 VStack(alignment:.leading,spacing:4) {
-                    Text(song.title).font(.title2.weight(.semibold)).lineLimit(2)
-                    Text(song.artist.isEmpty ? "Unknown artist" : song.artist).font(.subheadline)
+                    Text(song.title).font(.title2.weight(.bold)).lineLimit(2)
+                        .contentTransition(.opacity)
+                    Text(subtitle(song)).font(.subheadline)
                         .foregroundStyle(.white.opacity(0.72)).lineLimit(1)
+                        .contentTransition(.opacity)
                 }
                 .frame(maxWidth:.infinity,alignment:.leading)
+                .animation(.easeInOut(duration:0.25),value:song.id)
                 Button {
+                    haptic(.medium)
                     var copy = song; copy.favorite.toggle(); p.update(copy)
                 } label: {
-                    Image(systemName:song.favorite ? "heart.fill" : "heart").font(.body.weight(.semibold))
-                        .foregroundStyle(song.favorite ? leaf : Color.white).frame(width:44,height:44)
-                        .contentShape(Circle())
+                    Image(systemName:song.favorite ? "heart.fill" : "heart")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(song.favorite ? leafLight : Color.white)
+                        .symbolEffect(.bounce,value:song.favorite)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width:44,height:44).contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle(scale:0.82))
+                .animation(.spring(response:0.3,dampingFraction:0.6),value:song.favorite)
                 .accessibilityLabel(song.favorite ? "Remove from favorites" : "Add to favorites")
+                Button { haptic(); panel = .edit(song) } label: {
+                    Image(systemName:"slider.horizontal.3").font(.body.weight(.semibold))
+                        .frame(width:44,height:44).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.85))
+                .accessibilityLabel("Edit song details and lyrics")
             }
-            VStack(spacing:2) {
-                SeekBar(value:p.position,range:song.length) { p.seek($0) }
-                HStack {
-                    Text(clock(p.position))
-                    Spacer()
-                    Button { showRemaining.toggle() } label: {
-                        Text(showRemaining ? "−" + clock(max(0,song.length-p.position)) : clock(song.length))
-                            .padding(.vertical,5).contentShape(Rectangle())
+            VStack(spacing:4) {
+                SeekBar(range:song.length)
+                TimelineView(.periodic(from:.now,by:0.2)) { _ in
+                    HStack {
+                        Text(clock(p.liveTime))
+                        Spacer()
+                        Button { showRemaining.toggle(); haptic(.rigid) } label: {
+                            Text(showRemaining ? "−" + clock(max(0,song.length-p.liveTime)) : clock(song.length))
+                                .padding(.vertical,6).padding(.leading,12).contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressStyle(scale:0.96))
+                        .accessibilityHint("Toggles between duration and time remaining")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Toggles between duration and time remaining")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
                 }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.72))
             }
-            HStack(spacing:2) {
-                transport("shuffle",label:"Shuffle",active:p.shuffle) { p.shuffle.toggle() }
-                Spacer(minLength:0)
-                transport("backward.fill",label:"Previous song",primary:true) { p.skip(-1) }
-                Spacer(minLength:0)
-                Button { p.toggle() } label: {
-                    Image(systemName:p.playing ? "pause.fill" : "play.fill").font(.title2.weight(.semibold))
-                        .foregroundStyle(ink).frame(width:60,height:60)
-                        .background(leaf,in:Circle()).contentShape(Circle())
-                }
-                .buttonStyle(.plain).accessibilityLabel(p.playing ? "Pause" : "Play")
-                Spacer(minLength:0)
-                transport("forward.fill",label:"Next song",primary:true) { p.skip(1) }
-                Spacer(minLength:0)
-                transport("repeat.1",label:"Repeat current song",active:p.looping) { p.looping.toggle() }
-            }
+            transportRow
             HStack(spacing:10) {
-                action("Lyrics",icon:"quote.bubble") { showWords = true }
-                action("Up Next",icon:"list.bullet") { queueOpen = true }
+                action("Lyrics",icon:"quote.bubble") { haptic(); showWords = true }
+                action("Up Next",icon:"list.bullet",badge:p.upcoming.count) { haptic(); panel = .queue }
             }
+        }
+    }
+
+    private var transportRow: some View {
+        HStack(spacing:2) {
+            transport("shuffle",label:"Shuffle",active:p.shuffle) { haptic(); p.shuffle.toggle() }
+            Spacer(minLength:0)
+            transport("backward.fill",label:"Previous song",primary:true) { haptic(); p.skip(-1) }
+            Spacer(minLength:0)
+            Button { haptic(.medium); p.toggle() } label: {
+                Image(systemName:p.playing ? "pause.fill" : "play.fill")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(ink)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width:64,height:64)
+                    .background(LinearGradient(colors:[leafLight,leaf],startPoint:.topLeading,endPoint:.bottomTrailing),in:Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.22),lineWidth:1))
+                    .shadow(color:leaf.opacity(0.45),radius:14,y:6)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(PressStyle(scale:0.9))
+            .animation(.spring(response:0.3,dampingFraction:0.7),value:p.playing)
+            .accessibilityLabel(p.playing ? "Pause" : "Play")
+            Spacer(minLength:0)
+            transport("forward.fill",label:"Next song",primary:true) { haptic(); p.skip(1) }
+            Spacer(minLength:0)
+            transport(p.looping ? "repeat.1" : "repeat",label:"Repeat current song",active:p.looping) { haptic(); p.looping.toggle() }
         }
     }
 
     private func transport(_ icon: String,label: String,primary: Bool = false,active: Bool = false,action: @escaping () -> Void) -> some View {
         Button(action:action) {
-            Image(systemName:icon).font(primary ? .title3.weight(.semibold) : .subheadline.weight(.semibold))
-                .foregroundStyle(active ? leaf : (primary ? Color.white : Color.white.opacity(0.64)))
+            Image(systemName:icon)
+                .font(primary ? .title3.weight(.semibold) : .subheadline.weight(.semibold))
+                .foregroundStyle(active ? leafLight : (primary ? Color.white : Color.white.opacity(0.64)))
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width:44,height:44).contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle(scale:0.84))
+        .animation(.easeInOut(duration:0.2),value:active)
         .accessibilityLabel(label)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func action(_ title: String,icon: String,perform: @escaping () -> Void) -> some View {
+    private func action(_ title: String,icon: String,badge: Int = 0,perform: @escaping () -> Void) -> some View {
         Button(action:perform) {
-            Label(title,systemImage:icon).font(.subheadline.weight(.semibold)).lineLimit(1)
-                .frame(maxWidth:.infinity,minHeight:46).contentShape(Capsule())
+            HStack(spacing:7) {
+                Label(title,systemImage:icon).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if badge > 0 {
+                    Text("\(badge)").font(.caption2.weight(.bold)).foregroundStyle(ink)
+                        .padding(.horizontal,6).padding(.vertical,2)
+                        .background(leafLight,in:Capsule())
+                        .contentTransition(.numericText())
+                }
+            }
+            .frame(maxWidth:.infinity,minHeight:46)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain).shrubGlass(radius:23,interactive:true)
+        .buttonStyle(PressStyle(scale:0.97))
+        .shrubGlass(radius:23,interactive:true)
     }
 
     private var queueSheet: some View {
@@ -465,33 +677,140 @@ struct NowPlaying: View {
                 if p.upcoming.isEmpty {
                     ContentUnavailableView("The queue is empty",systemImage:"list.bullet",
                         description:Text("Choose Add to queue from a song’s menu in the library."))
+                        .listRowBackground(Color.clear)
                 }
                 ForEach(p.upcoming) { next in
-                    Button { p.play(next); queueOpen = false } label: {
+                    Button { haptic(); p.play(next); panel = nil } label: {
                         HStack(spacing:12) {
-                            Sleeve(song:next).frame(width:44,height:44).clipShape(.rect(cornerRadius:9))
+                            Sleeve(song:next).frame(width:46,height:46).clipShape(.rect(cornerRadius:10))
                             VStack(alignment:.leading,spacing:3) {
-                                Text(next.title).font(.body.weight(.medium)).lineLimit(2)
+                                Text(next.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
                                 Text(next.artist.isEmpty ? "Unknown artist" : next.artist)
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
+                            Spacer(minLength:4)
+                            Image(systemName:"play.fill").font(.caption.weight(.bold)).foregroundStyle(leaf)
                         }
-                    }.swipeActions { Button("Remove",role:.destructive) { p.dequeue(next.id) } }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(RowPressStyle())
+                    .swipeActions { Button("Remove",role:.destructive) { p.dequeue(next.id) } }
                 }
             }
+            .listStyle(.insetGrouped)
             .navigationTitle("Up Next")
-            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { queueOpen = false } } }
+            .toolbar {
+                if !p.upcoming.isEmpty {
+                    ToolbarItem(placement:.topBarLeading) { Button("Clear") { p.clearQueue(); haptic() } }
+                }
+                ToolbarItem(placement:.confirmationAction) { Button("Done") { panel = nil } }
+            }
         }
         .tint(leaf)
     }
 }
 
+// Thin seek bar with a small round knob. Reads live time in its own TimelineView.
+struct SeekBar: View {
+    @EnvironmentObject private var p: Player
+    let range: Double
+    @State private var dragging = false
+    @State private var dragValue: Double?
+    private let trackHeight: CGFloat = 3.5
+    private let knob: CGFloat = 11
+
+    var body: some View {
+        let limit = max(0.01,range)
+        TimelineView(.animation(minimumInterval:1/30,paused:dragging)) { _ in
+            let shown = min(max(0,dragValue ?? p.liveTime),limit)
+            let fraction = CGFloat(min(1,max(0,shown/limit)))
+            GeometryReader { geo in
+                let inset = knob/2 + 1
+                let usable = max(1,geo.size.width - inset*2)
+                let size = knob + (dragging ? 4 : 0)
+                ZStack(alignment:.leading) {
+                    Capsule().fill(.white.opacity(0.18))
+                        .frame(width:usable,height:trackHeight).offset(x:inset)
+                    Capsule().fill(LinearGradient(colors:[leaf,leafLight],startPoint:.leading,endPoint:.trailing))
+                        .frame(width:max(trackHeight,usable*fraction),height:trackHeight).offset(x:inset)
+                    Circle().fill(.white)
+                        .frame(width:size,height:size)
+                        .shadow(color:.black.opacity(0.35),radius:3,y:1)
+                        .offset(x:inset + usable*fraction - size/2)
+                }
+                .frame(width:geo.size.width,height:geo.size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance:0)
+                    .onChanged { g in
+                        if !dragging { dragging = true; haptic(.soft) }
+                        let f = min(1,max(0,(g.location.x - inset)/usable))
+                        dragValue = Double(f)*limit
+                    }
+                    .onEnded { g in
+                        let f = min(1,max(0,(g.location.x - inset)/usable))
+                        dragValue = nil
+                        dragging = false
+                        haptic()
+                        p.seek(Double(f)*limit)
+                    })
+            }
+        }
+        .frame(height:30)
+        .animation(.spring(response:0.25,dampingFraction:0.7),value:dragging)
+        .accessibilityElement()
+        .accessibilityLabel("Playback position")
+        .accessibilityValue(clock(dragValue ?? p.liveTime))
+        .accessibilityAdjustableAction { direction in
+            let current = dragValue ?? p.liveTime
+            switch direction {
+            case .increment: p.seek(min(limit,current + 5))
+            case .decrement: p.seek(max(0,current - 5))
+            @unknown default: break
+            }
+        }
+    }
+}
+
+// Current lyric line shown under the album art. Words fill smoothly; old lines fade out.
+struct CurrentLyric: View {
+    @EnvironmentObject private var p: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let song: Song
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval:1/30)) { _ in
+            let now = p.liveTime*song.scale+song.offset
+            let index = activeLine(p.lines,at:now)
+            let visible = index.flatMap { now < lineEnd(p.lines,at:$0,duration:song.length) ? $0 : nil }
+            ZStack {
+                if let i = visible {
+                    let line = p.lines[i]
+                    karaokeText(line,end:lineEnd(p.lines,at:i,duration:song.length),now:now,size:18,weight:.semibold)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .lineSpacing(2)
+                        .shadow(color:.black.opacity(0.4),radius:8,y:2)
+                        .padding(.horizontal,4)
+                        .id(line.id)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth:.infinity)
+            .frame(height:52)
+            .animation(reduceMotion ? nil : .easeInOut(duration:0.45),value:visible.map { p.lines[$0].id })
+        }
+    }
+}
+
+// MARK: - Shared styles and backdrop
+
 extension View {
+    // Non-interactive glass: interactive glass can swallow taps on buttons.
     @ViewBuilder
     func shrubGlass(radius: CGFloat = 22, interactive: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius:radius,style:.continuous)
         if #available(iOS 26, *) {
-            self.glassEffect(.regular.interactive(interactive),in:shape)
+            self.glassEffect(.regular,in:shape)
         } else {
             self.background(.ultraThinMaterial,in:shape)
                 .overlay { shape.strokeBorder(.white.opacity(0.12),lineWidth:1).allowsHitTesting(false) }
@@ -499,17 +818,36 @@ extension View {
     }
 }
 
+struct PressStyle: ButtonStyle {
+    var scale: CGFloat = 0.96
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(.spring(response:0.25,dampingFraction:0.7),value:configuration.isPressed)
+    }
+}
+
+struct RowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.white.opacity(0.07) : Color.clear)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(.easeOut(duration:0.14),value:configuration.isPressed)
+    }
+}
+
 struct AlbumBackdrop: View {
     let song: Song
     var opacity: Double = 0.65
     @State private var artwork: UIImage?
-    @State private var artworkID: UUID?
+    private var artKey: String { "\(song.id.uuidString)-\(song.artVersion ?? 0)" }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 ink
-                if artworkID == song.id, let artwork {
+                if let artwork {
                     Image(uiImage:artwork)
                         .resizable()
                         .scaledToFill()
@@ -517,6 +855,7 @@ struct AlbumBackdrop: View {
                         .clipped()
                         .scaleEffect(1.22)
                         .blur(radius:48,opaque:true)
+                        .transition(.opacity)
                 } else {
                     RadialGradient(colors:[leaf.opacity(0.25),ink],center:.topLeading,
                                    startRadius:0,endRadius:max(geo.size.width,geo.size.height)*0.9)
@@ -526,16 +865,74 @@ struct AlbumBackdrop: View {
             }
             .frame(width:geo.size.width,height:geo.size.height)
             .clipped()
+            .animation(.easeInOut(duration:0.4),value:artwork)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
         .allowsHitTesting(false)
-        .task(id:song.id) {
-            artwork = UIImage(contentsOfFile:song.cover.path)
-            artworkID = song.id
+        .task(id:artKey) {
+            let loaded = UIImage(contentsOfFile:song.cover.path)
+            artwork = loaded
         }
     }
 }
+
+// MARK: - Lyric text
+
+// Fills each word from left to right as it plays. Inactive lines pass now = end for full white text.
+func karaokeText(_ line: Line, end: Double, now: Double, size: CGFloat, weight: Font.Weight) -> Text {
+    let font = Font.system(size:size,weight:weight)
+    let words = karaokeWords(line,end:end)
+    guard !words.isEmpty else {
+        return Text(line.words).font(font).foregroundColor(.white)
+    }
+    var out = Text(verbatim:"")
+    for word in words {
+        out = out + Text(word.text).font(font).foregroundStyle(wordFill(karaokeProgress(word,at:now)))
+    }
+    return out
+}
+
+func wordFill(_ progress: Double) -> LinearGradient {
+    let p = CGFloat(min(1,max(0,progress)))
+    let sung = Color.white
+    let unsung = Color.white.opacity(0.45)
+    let full = LinearGradient(gradient:Gradient(colors:[sung,sung]),startPoint:.leading,endPoint:.trailing)
+    let none = LinearGradient(gradient:Gradient(colors:[unsung,unsung]),startPoint:.leading,endPoint:.trailing)
+    if p <= 0 { return none }
+    if p >= 1 { return full }
+    return LinearGradient(gradient:Gradient(stops:[
+        .init(color:sung,location:0),
+        .init(color:sung,location:p),
+        .init(color:unsung,location:p),
+        .init(color:unsung,location:1)
+    ]),startPoint:.leading,endPoint:.trailing)
+}
+
+struct LyricRow: View {
+    @EnvironmentObject private var p: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let line: Line
+    let active: Bool
+    let end: Double
+    let size: CGFloat
+    let weight: Font.Weight
+    let song: Song
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval:1/30,paused:!active || reduceMotion)) { _ in
+            let now = active ? p.liveTime*song.scale+song.offset : end
+            karaokeText(line,end:end,now:now,size:size,weight:weight)
+                .lineSpacing(5)
+                .multilineTextAlignment(.leading)
+                .shadow(color:active ? Color.white.opacity(0.18) : Color.clear,radius:10)
+        }
+        .opacity(active ? 1 : 0.58)
+        .animation(reduceMotion ? nil : .easeInOut(duration:0.4),value:active)
+    }
+}
+
+// MARK: - Lyrics screen
 
 struct LyricsScreen: View {
     @EnvironmentObject private var p: Player
@@ -545,10 +942,17 @@ struct LyricsScreen: View {
     @ScaledMetric(relativeTo:.largeTitle) private var lyricSize = 34.0
     @State private var edit: Song?
     @State private var follow = true
+    @State private var active: UUID?
 
-    private var active: UUID? {
-        guard let song = p.song else { return nil }
-        return p.lines.last { $0.time <= p.position*song.scale+song.offset }?.id
+    // Updates the active line only when it changes, so the list does not redraw every frame.
+    private func updateActive() {
+        guard let song = p.song else {
+            if active != nil { active = nil }
+            return
+        }
+        let now = p.liveTime*song.scale+song.offset
+        let id = p.lines.last { $0.time <= now }?.id
+        if id != active { active = id }
     }
 
     var body: some View {
@@ -559,7 +963,7 @@ struct LyricsScreen: View {
                 VStack(spacing:0) {
                     header(song)
                     if !p.lines.isEmpty {
-                        timedLyrics(song).id(song.id)
+                        timedLyrics(song)
                     } else if !song.lyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                         ScrollView {
                             Text(song.lyrics)
@@ -572,24 +976,25 @@ struct LyricsScreen: View {
                                 .frame(maxWidth:.infinity)
                         }
                     } else {
-                        VStack(spacing:10) {
+                        VStack(spacing:12) {
                             Image(systemName:"quote.bubble")
                                 .font(.title)
-                                .foregroundStyle(leaf)
+                                .foregroundStyle(leafLight)
                                 .accessibilityHidden(true)
                             Text("No lyrics yet").font(.title2.bold())
                             Text("Find a match or import your own lyrics.")
                                 .font(.subheadline)
                                 .foregroundStyle(.white.opacity(0.74))
                                 .multilineTextAlignment(.center)
-                            Button { edit = song } label: {
+                            Button { haptic(); edit = song } label: {
                                 Label("Find lyrics",systemImage:"magnifyingglass")
                                     .font(.subheadline.weight(.semibold))
                                     .padding(.horizontal,18)
                                     .frame(minHeight:44)
-                                    .shrubGlass(radius:22,interactive:true)
+                                    .contentShape(Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(PressStyle())
+                            .shrubGlass(radius:22,interactive:true)
                             .padding(.top,8)
                         }
                         .padding(24)
@@ -603,31 +1008,41 @@ struct LyricsScreen: View {
         }
         .foregroundStyle(.white)
         .sheet(item:$edit) { Editor(draft:$0) }
+        .task(id:p.current) {
+            active = nil
+            while !Task.isCancelled {
+                updateActive()
+                try? await Task.sleep(nanoseconds:p.playing ? 80_000_000 : 400_000_000)
+            }
+        }
+        .onDisappear { active = nil }
     }
 
     private func header(_ song: Song) -> some View {
         VStack(spacing:8) {
             HStack(spacing:10) {
-                Button { dismiss() } label: {
+                Button { haptic(); dismiss() } label: {
                     Image(systemName:"chevron.down")
                         .font(.body.weight(.semibold))
                         .frame(width:44,height:44)
-                        .shrubGlass(radius:22,interactive:true)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle(scale:0.9))
+                .shrubGlass(radius:22,interactive:true)
                 .accessibilityLabel("Close lyrics")
 
                 Spacer(minLength:4)
                 Text("Lyrics").font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength:4)
 
-                Button { edit = song } label: {
+                Button { haptic(); edit = song } label: {
                     Image(systemName:"magnifyingglass")
                         .font(.body.weight(.semibold))
                         .frame(width:44,height:44)
-                        .shrubGlass(radius:22,interactive:true)
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressStyle(scale:0.9))
+                .shrubGlass(radius:22,interactive:true)
                 .accessibilityLabel("Find or edit lyrics")
             }
             Text(song.title)
@@ -644,38 +1059,47 @@ struct LyricsScreen: View {
     private func timedLyrics(_ song: Song) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:18) {
-                    let now = p.position*song.scale+song.offset
-                    ForEach(p.lines) { line in
-                        Button { p.seek((line.time-song.offset)/song.scale) } label: {
-                            lyricText(line,now:now,active:active == line.id,
-                                      size:horizontalSizeClass == .regular ? lyricSize*1.14 : lyricSize,weight:.bold)
-                                .lineSpacing(4)
-                                .multilineTextAlignment(.leading)
+                LazyVStack(alignment:.leading,spacing:20) {
+                    ForEach(Array(p.lines.enumerated()),id:\.element.id) { index, line in
+                        Button {
+                            haptic(.light)
+                            p.seek((line.time-song.offset)/song.scale)
+                            active = line.id
+                        } label: {
+                            LyricRow(line:line,active:active == line.id,
+                                     end:lineEnd(p.lines,at:index,duration:song.length),
+                                     size:horizontalSizeClass == .regular ? lyricSize*1.12 : lyricSize,
+                                     weight:.bold,song:song)
                                 .frame(maxWidth:.infinity,alignment:.leading)
                                 .padding(.vertical,4)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(RowPressStyle())
                         .id(line.id)
                         .accessibilityHint("Play from this line")
                         .accessibilityAddTraits(active == line.id ? .isSelected : [])
                     }
                 }
-                .padding(.vertical,42)
+                .padding(.vertical,130)
                 .frame(maxWidth:720)
                 .padding(.horizontal,24)
                 .frame(maxWidth:.infinity)
             }
             .scrollIndicators(.hidden)
+            .mask(LinearGradient(stops:[
+                .init(color:.clear,location:0),
+                .init(color:.black,location:0.14),
+                .init(color:.black,location:0.84),
+                .init(color:.clear,location:1)
+            ],startPoint:.top,endPoint:.bottom))
             .onChange(of:active,initial:true) { _,id in
                 if follow, let id {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration:0.22)) { proxy.scrollTo(id,anchor:.center) }
+                    withAnimation(reduceMotion ? nil : .spring(response:0.6,dampingFraction:0.86)) { proxy.scrollTo(id,anchor:.center) }
                 }
             }
             .onChange(of:follow) { _,enabled in
                 if enabled, let active {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration:0.22)) { proxy.scrollTo(active,anchor:.center) }
+                    withAnimation(reduceMotion ? nil : .spring(response:0.6,dampingFraction:0.86)) { proxy.scrollTo(active,anchor:.center) }
                 }
             }
         }
@@ -683,148 +1107,41 @@ struct LyricsScreen: View {
 
     private var transport: some View {
         HStack(spacing:8) {
-            Button { p.skip(-1) } label: {
-                Image(systemName:"backward.fill").frame(minWidth:44,minHeight:44)
+            Button { haptic(); p.skip(-1) } label: {
+                Image(systemName:"backward.fill").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }
+            .buttonStyle(PressStyle(scale:0.84))
             .accessibilityLabel("Previous track")
-            Button { p.toggle() } label: {
-                Image(systemName:p.playing ? "pause.fill" : "play.fill").frame(minWidth:52,minHeight:44)
+            Button { haptic(.medium); p.toggle() } label: {
+                Image(systemName:p.playing ? "pause.fill" : "play.fill")
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(minWidth:52,minHeight:44).contentShape(Rectangle())
             }
+            .buttonStyle(PressStyle(scale:0.84))
+            .animation(.snappy(duration:0.25),value:p.playing)
             .accessibilityLabel(p.playing ? "Pause" : "Play")
-            Button { p.skip(1) } label: {
-                Image(systemName:"forward.fill").frame(minWidth:44,minHeight:44)
+            Button { haptic(); p.skip(1) } label: {
+                Image(systemName:"forward.fill").frame(minWidth:44,minHeight:44).contentShape(Rectangle())
             }
+            .buttonStyle(PressStyle(scale:0.84))
             .accessibilityLabel("Next track")
             if !p.lines.isEmpty {
                 Divider().frame(height:24).overlay(.white.opacity(0.12))
-                Button { follow.toggle() } label: {
+                Button { haptic(); follow.toggle() } label: {
                     Image(systemName:follow ? "location.fill" : "location")
-                        .foregroundStyle(follow ? leaf : .white)
-                        .frame(minWidth:44,minHeight:44)
+                        .foregroundStyle(follow ? leafLight : .white)
+                        .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
                 }
+                .buttonStyle(PressStyle(scale:0.84))
                 .accessibilityLabel("Follow current lyric")
                 .accessibilityValue(follow ? "On" : "Off")
             }
         }
         .font(.headline)
-        .buttonStyle(.plain)
         .padding(.horizontal,10)
         .padding(.vertical,4)
-        .shrubGlass(radius:30)
+        .shrubGlass(radius:30,interactive:true)
         .padding(.top,8)
         .padding(.bottom,8)
-    }
-}
-
-// Builds styled text for a lyric line. Word-synced lines highlight each word as it starts.
-func lyricText(_ line: Line, now: Double, active: Bool, size: CGFloat, weight: Font.Weight) -> Text {
-    let font = Font.system(size:size,weight:weight)
-    if !active || line.parts.isEmpty {
-        return Text(line.words).font(font)
-            .foregroundColor(active ? Color.white : Color.white.opacity(0.61))
-    }
-    let count = sungWordCount(line,at:now)
-    var out = Text(verbatim:"")
-    for (i, word) in line.parts.enumerated() {
-        out = out + Text(word.text).font(font)
-            .foregroundColor(i < count ? Color.white : Color.white.opacity(0.42))
-    }
-    return out
-}
-
-// Thin seek bar with a small round knob.
-struct SeekBar: View {
-    let value: Double
-    let range: Double
-    let onSeek: (Double) -> Void
-    @State private var dragging = false
-    @State private var dragValue: Double?
-    private let trackHeight: CGFloat = 3
-    private let knob: CGFloat = 10
-
-    init(value: Double, range: Double, onSeek: @escaping (Double) -> Void) {
-        self.value = value
-        self.range = range
-        self.onSeek = onSeek
-    }
-
-    var body: some View {
-        let limit = max(0.01,range)
-        let shown = min(max(0,dragValue ?? value),limit)
-        let fraction = CGFloat(min(1,max(0,shown/limit)))
-        GeometryReader { geo in
-            let inset = knob/2 + 1
-            let usable = max(1,geo.size.width - inset*2)
-            ZStack(alignment:.leading) {
-                Capsule().fill(.white.opacity(0.20))
-                    .frame(width:usable,height:trackHeight).offset(x:inset)
-                Capsule().fill(leaf)
-                    .frame(width:max(trackHeight,usable*fraction),height:trackHeight).offset(x:inset)
-                Circle().fill(.white)
-                    .frame(width:knob,height:knob)
-                    .shadow(color:.black.opacity(0.35),radius:2,y:1)
-                    .offset(x:inset + usable*fraction - knob/2)
-            }
-            .frame(width:geo.size.width,height:geo.size.height)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance:0)
-                .onChanged { g in
-                    dragging = true
-                    let f = min(1,max(0,(g.location.x - inset)/usable))
-                    dragValue = Double(f)*limit
-                }
-                .onEnded { g in
-                    let f = min(1,max(0,(g.location.x - inset)/usable))
-                    dragValue = nil
-                    dragging = false
-                    onSeek(Double(f)*limit)
-                })
-        }
-        .frame(height:28)
-        .animation(.easeOut(duration:0.12),value:dragging)
-        .accessibilityElement()
-        .accessibilityLabel("Playback position")
-        .accessibilityValue(clock(shown))
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: onSeek(min(limit,shown + 5))
-            case .decrement: onSeek(max(0,shown - 5))
-            @unknown default: break
-            }
-        }
-    }
-}
-
-// Current lyric line shown under the album art in Now Playing. Old lines fade out.
-struct CurrentLyric: View {
-    @EnvironmentObject private var p: Player
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let song: Song
-
-    private var now: Double { p.position*song.scale+song.offset }
-    private var shown: Line? {
-        guard let index = activeLine(p.lines,at:now) else { return nil }
-        let line = p.lines[index]
-        return now < lineEnd(p.lines,at:index,duration:song.length) ? line : nil
-    }
-
-    var body: some View {
-        let current = shown
-        ZStack {
-            if let line = current {
-                lyricText(line,now:now,active:true,size:18,weight:.semibold)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .lineSpacing(2)
-                    .padding(.horizontal,4)
-                    .id(line.id)
-                    .transition(.opacity)
-            }
-        }
-        .frame(maxWidth:.infinity)
-        .frame(height:50)
-        .animation(reduceMotion ? nil : .easeInOut(duration:0.45),value:current?.id)
-        .accessibilityElement(children:.ignore)
-        .accessibilityLabel(current?.words ?? "")
     }
 }

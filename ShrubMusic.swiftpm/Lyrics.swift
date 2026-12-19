@@ -336,17 +336,132 @@ struct Hit: Decodable, Identifiable {
         return syncedLyrics == nil ? "Plain" : "Synced"
     }
     func score(_ song: Song) -> Double {
-        func similarity(_ a: String, _ b: String) -> Double {
-            func tokens(_ s: String) -> Set<String> {
-                Set(s.folding(options:[.diacriticInsensitive,.caseInsensitive], locale:.current)
-                    .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
-            }
-            let x = tokens(a), y = tokens(b)
-            return Double(x.intersection(y).count) / Double(max(1,x.union(y).count))
-        }
-        return similarity(trackName,song.title)*5 + similarity(artistName,song.artist)*3
+        textSimilarity(trackName,song.title)*5 + textSimilarity(artistName,song.artist)*3
             + max(0,2-abs((duration ?? 0)-song.length)/4) + (hasWordSync == true ? 0.4 : (syncedLyrics == nil ? 0 : 0.3))
     }
+}
+
+// One word with a time span, used for smooth karaoke filling.
+struct TimedWord: Identifiable {
+    let id = UUID()
+    let text: String
+    let start: Double
+    let end: Double
+}
+
+// Word timings for display: real word-synced timings, else words spread across the line.
+func karaokeWords(_ line: Line, end: Double) -> [TimedWord] {
+    let stop = max(end, line.time + 0.4)
+    if !line.parts.isEmpty {
+        var out = [TimedWord]()
+        for (i, word) in line.parts.enumerated() {
+            let next = i + 1 < line.parts.count ? line.parts[i + 1].time : stop
+            out.append(TimedWord(text: word.text, start: word.time, end: max(next, word.time + 0.06)))
+        }
+        return out
+    }
+    let pieces = line.words.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+    guard !pieces.isEmpty else { return [] }
+    let weights = pieces.map { Double(max(1, $0.count)) }
+    let total = max(1, weights.reduce(0, +))
+    var t = line.time
+    var out = [TimedWord]()
+    for (i, piece) in pieces.enumerated() {
+        let span = (stop - line.time) * weights[i] / total
+        let finish = i == pieces.count - 1 ? stop : t + span
+        out.append(TimedWord(text: piece + (i == pieces.count - 1 ? "" : " "), start: t, end: max(finish, t + 0.06)))
+        t = finish
+    }
+    return out
+}
+
+func karaokeProgress(_ word: TimedWord, at t: Double) -> Double {
+    guard word.end > word.start else { return t >= word.start ? 1 : 0 }
+    return min(1, max(0, (t - word.start) / (word.end - word.start)))
+}
+
+func textSimilarity(_ a: String, _ b: String) -> Double {
+    func tokens(_ s: String) -> Set<String> {
+        Set(s.folding(options:[.diacriticInsensitive,.caseInsensitive], locale:.current)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+    }
+    let x = tokens(a), y = tokens(b)
+    guard !x.isEmpty, !y.isEmpty else { return 0 }
+    return Double(x.intersection(y).count) / Double(x.union(y).count)
+}
+
+struct SongGuess {
+    var title = ""
+    var artist = ""
+}
+
+// Guesses artist and title from a file name like "Artist - Title (Official Video).mp3".
+func parseTrackName(_ raw: String) -> SongGuess {
+    var s = raw.replacingOccurrences(of:"_", with:" ")
+    let noise = ["official","video","audio","lyric","visualizer","music video","m/v","mv","hd","hq","4k","explicit","clean","color coded","topic","full song","with lyrics"]
+    let pattern = #"[\(\[\{][^\)\]\}]*[\)\]\}]"#
+    if let re = try? NSRegularExpression(pattern:pattern) {
+        let ns = s as NSString
+        var result = ""
+        var last = 0
+        for m in re.matches(in:s, range:NSRange(location:0,length:ns.length)) {
+            let content = ns.substring(with:m.range).lowercased()
+            if noise.contains(where: { content.contains($0) }) {
+                result += ns.substring(with:NSRange(location:last,length:m.range.location-last))
+                last = m.range.location + m.range.length
+            }
+        }
+        result += ns.substring(with:NSRange(location:last,length:ns.length-last))
+        s = result
+    }
+    s = s.replacingOccurrences(of:#"^\s*(?:track\s*)?\d{1,3}\s*[-.\u2013\u2014._)]\s*"#, with:"", options:[.regularExpression,.caseInsensitive])
+    s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"-\u{2013}\u{2014}"))
+    for sep in [" - ", " \u{2013} ", " \u{2014} ", " ~ ", " | "] {
+        if let r = s.range(of:sep) {
+            let left = String(s[..<r.lowerBound]).trimmingCharacters(in:trimSet)
+            let right = String(s[r.upperBound...]).trimmingCharacters(in:trimSet)
+            if !left.isEmpty && !right.isEmpty { return SongGuess(title:right, artist:left) }
+        }
+    }
+    return SongGuess(title:s, artist:"")
+}
+
+struct iTunesHit: Decodable {
+    let trackName, artistName, collectionName, artworkUrl100: String?
+    let trackTimeMillis: Double?
+}
+
+struct iTunesResponse: Decodable {
+    let results: [iTunesHit]
+}
+
+func hiResArtwork(_ link: String) -> URL? {
+    let fixed = link.replacingOccurrences(of:"100x100", with:"600x600")
+    return URL(string:fixed) ?? URL(string:link)
+}
+
+func bestiTunesHit(_ hits: [iTunesHit], title: String, artist: String, duration: Double) -> iTunesHit? {
+    var best: (hit: iTunesHit, score: Double)?
+    for hit in hits {
+        guard let name = hit.trackName, !name.isEmpty else { continue }
+        let nameScore = textSimilarity(name, title)
+        guard nameScore > 0.3 else { continue }
+        let artistScore = artist.trimmingCharacters(in:.whitespaces).isEmpty ? 0 : textSimilarity(hit.artistName ?? "", artist)
+        let length = (hit.trackTimeMillis ?? 0) / 1000
+        let timeBonus: Double = duration > 0 && length > 0 ? max(0, 1.5 - abs(length - duration)/6) : 0
+        let total = nameScore*5 + artistScore*3 + timeBonus
+        if best == nil || total > best!.score { best = (hit, total) }
+    }
+    return best?.hit
+}
+
+// Picks the best iTunes hit. Also tries the swapped title and artist in case
+// the file name was written as "Title - Artist".
+func bestMetadataHit(_ hits: [iTunesHit], title: String, artist: String, duration: Double) -> iTunesHit? {
+    if let hit = bestiTunesHit(hits,title:title,artist:artist,duration:duration) { return hit }
+    guard !artist.trimmingCharacters(in:.whitespaces).isEmpty else { return nil }
+    return bestiTunesHit(hits,title:artist,artist:title,duration:duration)
 }
 
 func lookup(_ query: String, song: Song) async throws -> [Hit] {
@@ -365,11 +480,14 @@ func recognize(_ url: URL) async throws -> (String,String) {
     let source = file.processingFormat
     guard source.sampleRate > 0, file.length > 0,
           let target = AVAudioFormat(standardFormatWithSampleRate:44_100,channels:1) else { throw URLError(.cannotDecodeContentData) }
-    let excerpt = min(file.length,AVAudioFramePosition(source.sampleRate * 12))
-    let maxStart = file.length - excerpt
-    let starts = [min(maxStart,file.length / 4),min(maxStart,file.length * 3 / 5),0]
+    let excerpt = min(file.length,AVAudioFramePosition(source.sampleRate * 14))
+    let maxStart = max(0,file.length - excerpt)
+    let fractions = [0.33,0.6,0.1,0.5,0.8]
     var seen = Set<AVAudioFramePosition>()
-    for start in starts where seen.insert(start).inserted {
+    var lastError: Error?
+    for fraction in fractions {
+        let start = min(maxStart,AVAudioFramePosition(Double(maxStart) * fraction))
+        guard seen.insert(start).inserted else { continue }
         try Task.checkCancellation()
         let generator = SHSignatureGenerator()
         file.framePosition = start
@@ -427,9 +545,13 @@ func recognize(_ url: URL) async throws -> (String,String) {
             }
         case .noMatch: continue
         case .error(let error, _):
-            throw NSError(domain:"ShrubMusic.Shazam",code:2,userInfo:[NSLocalizedDescriptionKey:"Shazam couldn’t finish: " + error.localizedDescription + " Shazam requires signing with an Apple App ID that has ShazamKit enabled."])
+            lastError = error
+            continue
         @unknown default: continue
         }
     }
-    throw NSError(domain:"ShrubMusic.Shazam",code:1,userInfo:[NSLocalizedDescriptionKey:"Shazam didn’t recognize this track. Search for its title and artist instead."])
+    if let lastError {
+        throw NSError(domain:"ShrubMusic.Shazam",code:2,userInfo:[NSLocalizedDescriptionKey:lastError.localizedDescription])
+    }
+    throw NSError(domain:"ShrubMusic.Shazam",code:1,userInfo:[NSLocalizedDescriptionKey:"Shazam didn’t recognize this track."])
 }
