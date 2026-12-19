@@ -586,6 +586,63 @@ func clearLyricTimestamp(_ lyrics: String, lineIndex: Int) -> String {
     return rows.joined(separator:"\n")
 }
 
+// Rewrites one row's leading [mm:ss.xx] and inline <mm:ss.xx> times to the
+// player timeline. Leading [offset:...] tags are dropped because their effect
+// is baked into the times.
+private func rewriteTimes(in row: String, subtract: Double, scale: Double) -> String {
+    var out = ""
+    var index = row.startIndex
+    var atStart = true
+    while index < row.endIndex {
+        let c = row[index]
+        if c == " " || c == "\t" { out.append(c); index = row.index(after:index); continue }
+        if c == "[", atStart, let close = row[row.index(after:index)...].firstIndex(of:"]") {
+            let inner = String(row[row.index(after:index)..<close]).trimmingCharacters(in:.whitespaces)
+            let next = row.index(after:close)
+            if inner.lowercased().hasPrefix("offset:") { index = next; continue }
+            if let t = stampTime(inner) {
+                out += "[" + lrcStamp(max(0,(t - subtract) / scale)) + "]"
+                index = next; continue
+            }
+            out += String(row[index...close]); index = next; continue
+        }
+        if c == "<", let close = row[row.index(after:index)...].firstIndex(of:">") {
+            let inner = String(row[row.index(after:index)..<close])
+            if let t = stampTime(inner.trimmingCharacters(in:.whitespaces)) {
+                out += "<" + lrcStamp(max(0,(t - subtract) / scale)) + ">"
+                index = row.index(after:close)
+                atStart = false
+                continue
+            }
+        }
+        out.append(c)
+        index = row.index(after:index)
+        atStart = false
+    }
+    return out
+}
+
+// Applies the song's shift, speed and [offset:...] tags to the stored lyric
+// times and returns lyrics that play the same with shift 0 and speed 1.
+// Manual syncing then stamps plain audio time that cannot drift.
+func bakeLyricTiming(_ lyrics: String, offset: Double, scale: Double) -> String {
+    let safeScale = scale > 0 ? scale : 1
+    let hasOffsetTag = lyrics.range(of:#"(?i)\[offset\s*:"#,options:.regularExpression) != nil
+    if offset == 0 && safeScale == 1 && !hasOffsetTag { return lyrics }
+    var rows = normalizedSyncRows(lyrics)
+    var lrcOffset = 0.0
+    for (index, row) in rows.enumerated() {
+        var probe = row.trimmingCharacters(in:.whitespacesAndNewlines)
+        while probe.hasPrefix("["), let end = probe.firstIndex(of:"]") {
+            let tag = String(probe[probe.index(after:probe.startIndex)..<end])
+            probe = String(probe[probe.index(after:end)...]).trimmingCharacters(in:.whitespaces)
+            if tag.lowercased().hasPrefix("offset:") { lrcOffset = (Double(tag.dropFirst(7)) ?? 0) / 1000 }
+        }
+        rows[index] = rewriteTimes(in:row, subtract:lrcOffset + offset, scale:safeScale)
+    }
+    return rows.joined(separator:"\n")
+}
+
 func lookup(_ query: String, song: Song) async throws -> [Hit] {
     var parts = URLComponents(string:"https://lrclib.net/api/search")!
     parts.queryItems = [URLQueryItem(name:"q",value:query)]

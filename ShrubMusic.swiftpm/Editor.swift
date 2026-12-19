@@ -51,9 +51,11 @@ struct Editor: View {
     }
 
     // Saves timing right away so closing the menu never loses syncing work.
-    func persistLyrics(_ text: String) {
+    func persistLyrics(_ text: String, offset: Double, scale: Double) {
         guard var copy = p.songs.first(where: { $0.id == draft.id }) else { return }
         copy.lyrics = text
+        copy.offset = offset
+        copy.scale = scale
         p.update(copy)
     }
 
@@ -243,7 +245,7 @@ struct Editor: View {
                 }
                 Section {
                     NavigationLink {
-                        SyncScreen(lyrics:$draft.lyrics,song:draft) { text in persistLyrics(text) }
+                        SyncScreen(lyrics:$draft.lyrics,offset:$draft.offset,scale:$draft.scale,song:draft) { text, offset, scale in persistLyrics(text, offset: offset, scale: scale) }
                     } label: {
                         HStack(spacing:12) {
                             Image(systemName:"hand.tap.fill").font(.title3).foregroundStyle(leaf)
@@ -336,10 +338,11 @@ struct SyncScreen: View {
     }
 
     @EnvironmentObject private var p: Player
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var lyrics: String
+    @Binding var offset: Double
+    @Binding var scale: Double
     let song: Song
-    let onPersist: (String) -> Void
+    let onPersist: (String, Double, Double) -> Void
 
     @State private var selectedLine: Int?
     @State private var undoStack: [UndoStamp] = []
@@ -373,37 +376,38 @@ struct SyncScreen: View {
     }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing:14) {
-                    progressHeader
-                    promptCard
-                    transport
-                    if !entries.isEmpty { lineList }
-                }
-                .padding(.horizontal,16)
-                .padding(.top,8)
-                .padding(.bottom,32)
+        ScrollView {
+            VStack(spacing:14) {
+                progressHeader
+                promptCard
+                transport
+                if !entries.isEmpty { lineList }
             }
-            .background(Color(uiColor:.systemGroupedBackground))
-            .navigationTitle("Sync lyrics")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                if p.current != song.id { p.play(song) }
-                if let line = currentLine {
-                    let list = entries
-                    if let index = list.firstIndex(where: { $0.line == line }), index > 0,
-                       let previous = list[..<index].last(where: { $0.time != nil })?.time, p.liveTime < 0.5 {
-                        // Continue from just before the last timed line.
-                        p.seek(max(0, previous - 0.5))
-                    }
-                    DispatchQueue.main.async { proxy.scrollTo(line, anchor:.center) }
-                }
+            .padding(.horizontal,16)
+            .padding(.top,8)
+            .padding(.bottom,32)
+        }
+        .background(Color(uiColor:.systemGroupedBackground))
+        .navigationTitle("Sync lyrics")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if p.current != song.id { p.play(song) }
+            // Bake old shift and speed into the lyric times so new stamps are
+            // plain song time and play back at the exact moment they were tapped.
+            let baked = bakeLyricTiming(lyrics, offset:offset, scale:scale)
+            if baked != lyrics {
+                lyrics = baked
+                offset = 0
+                scale = 1
+                onPersist(baked, 0, 1)
             }
-            .onChange(of: currentLine) { _, line in
-                guard let line else { return }
-                if reduceMotion { proxy.scrollTo(line, anchor:.center) }
-                else { withAnimation(.easeInOut(duration:0.25)) { proxy.scrollTo(line, anchor:.center) } }
+            if let line = currentLine {
+                let list = entries
+                if let index = list.firstIndex(where: { $0.line == line }), index > 0,
+                   let previous = list[..<index].last(where: { $0.time != nil })?.time, p.liveTime < 0.5 {
+                    // Continue from just before the last timed line.
+                    p.seek(max(0, previous - 0.5))
+                }
             }
         }
     }
@@ -638,7 +642,7 @@ struct SyncScreen: View {
         undoStack.append(UndoStamp(line:line,raw:before))
         if undoStack.count > 40 { undoStack.removeFirst() }
         lyrics = updated
-        onPersist(updated)
+        onPersist(updated, offset, scale)
         hapticSuccess()
         notice = p.playing ? "" : "Stamped at " + clock(time) + ". Playing on."
         if !p.playing { p.resume() }
@@ -652,7 +656,7 @@ struct SyncScreen: View {
         rows[last.line] = last.raw
         let updated = rows.joined(separator:"\n")
         lyrics = updated
-        onPersist(updated)
+        onPersist(updated, offset, scale)
         selectedLine = last.line
         haptic(.rigid)
     }
@@ -663,7 +667,7 @@ struct SyncScreen: View {
         let updated = clearLyricTimestamp(lyrics,lineIndex:line)
         undoStack.append(UndoStamp(line:line,raw:before))
         lyrics = updated
-        onPersist(updated)
+        onPersist(updated, offset, scale)
         selectedLine = line
         haptic()
     }
