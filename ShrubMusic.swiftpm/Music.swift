@@ -66,11 +66,21 @@ struct Library: View {
         case recent = "Recently added", title = "Song title", artist = "Artist"
         var id: Self { self }
     }
+    private enum Sheet: Identifiable {
+        case importer
+        case edit(Song)
+        var id: String {
+            switch self {
+            case .importer: return "importer"
+            case .edit(let song): return "edit-" + song.id.uuidString
+            }
+        }
+    }
     @EnvironmentObject var p: Player
     @AppStorage("librarySort") private var sort: Sort = .recent
     @State private var query = ""
     @State private var favorites = false
-    @State private var picking = false
+    @State private var sheet: Sheet?
     @State private var expanded = false
     @State private var deleting: Song?
 
@@ -123,18 +133,23 @@ struct Library: View {
         }
         .animation(.spring(response:0.45,dampingFraction:0.85),value:p.current)
         .animation(.easeInOut(duration:0.25),value:p.songs.isEmpty)
-        .sheet(isPresented:$picking) {
-            AudioImportPicker { urls in
-                picking = false
-                guard !urls.isEmpty else { return }
-                Task { await p.add(urls) }
+        .sheet(item:$sheet) { item in
+            switch item {
+            case .importer:
+                AudioImportPicker { urls in
+                    sheet = nil
+                    guard !urls.isEmpty else { return }
+                    Task { await p.add(urls) }
+                }
+            case .edit(let song):
+                Editor(draft:song)
             }
         }
         .confirmationDialog("Delete this copy?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),presenting:deleting) { item in
             Button("Delete " + item.title,role:.destructive) { p.remove(item) }
         }
         .fullScreenCover(isPresented:$expanded) { NowPlaying().tint(leaf) }
-        .alert("ShrubMusic",isPresented:Binding(get:{ !p.message.isEmpty && !expanded && !picking },set:{ if !$0 { p.message = "" } })) {
+        .alert("ShrubMusic",isPresented:Binding(get:{ !p.message.isEmpty && !expanded && sheet == nil },set:{ if !$0 { p.message = "" } })) {
             Button("OK") {}
         } message: { Text(p.message) }
     }
@@ -169,7 +184,7 @@ struct Library: View {
                 .shrubGlass(radius:22,interactive:true)
                 .accessibilityLabel("Shuffle all songs")
             }
-            Button { haptic(); picking = true } label: {
+            Button { haptic(); sheet = .importer } label: {
                 HStack(spacing:8) {
                     if p.importing { ProgressView().controlSize(.small) }
                     else { Image(systemName:"plus") }
@@ -197,7 +212,7 @@ struct Library: View {
             Text("Import songs from Files. They stay on this device, and missing artwork, album and artist details fill in automatically.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(maxWidth:320)
-            Button { haptic(); picking = true } label: {
+            Button { haptic(); sheet = .importer } label: {
                 Label("Choose audio files",systemImage:"plus").font(.subheadline.weight(.semibold))
                     .padding(.horizontal,18).frame(minHeight:48).contentShape(Capsule())
             }
@@ -331,6 +346,7 @@ struct Library: View {
                 Button {
                     var copy = song; copy.favorite.toggle(); p.update(copy); haptic()
                 } label: { Label(song.favorite ? "Remove from favorites" : "Add to favorites",systemImage:song.favorite ? "heart.slash" : "heart") }
+                Button { haptic(); sheet = .edit(song) } label: { Label("Edit details and lyrics",systemImage:"slider.horizontal.3") }
                 Button(role:.destructive) { deleting = song } label: { Label("Delete local copy",systemImage:"trash") }
             } label: {
                 Image(systemName:"ellipsis").font(.body.weight(.semibold)).foregroundStyle(.white.opacity(0.7))
@@ -580,12 +596,6 @@ struct NowPlaying: View {
                 .buttonStyle(PressStyle(scale:0.82))
                 .animation(.spring(response:0.3,dampingFraction:0.6),value:song.favorite)
                 .accessibilityLabel(song.favorite ? "Remove from favorites" : "Add to favorites")
-                Button { haptic(); panel = .edit(song) } label: {
-                    Image(systemName:"slider.horizontal.3").font(.body.weight(.semibold))
-                        .frame(width:44,height:44).contentShape(Circle())
-                }
-                .buttonStyle(PressStyle(scale:0.85))
-                .accessibilityLabel("Edit song details and lyrics")
             }
             VStack(spacing:4) {
                 SeekBar(range:song.length)
@@ -605,9 +615,10 @@ struct NowPlaying: View {
                 }
             }
             transportRow
-            HStack(spacing:10) {
+            HStack(spacing:8) {
                 action("Lyrics",icon:"quote.bubble") { haptic(); showWords = true }
                 action("Up Next",icon:"list.bullet",badge:p.upcoming.count) { haptic(); panel = .queue }
+                action("Edit",icon:"slider.horizontal.3") { haptic(); panel = .edit(song) }
             }
         }
     }
@@ -656,7 +667,7 @@ struct NowPlaying: View {
     private func action(_ title: String,icon: String,badge: Int = 0,perform: @escaping () -> Void) -> some View {
         Button(action:perform) {
             HStack(spacing:7) {
-                Label(title,systemImage:icon).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Label(title,systemImage:icon).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 if badge > 0 {
                     Text("\(badge)").font(.caption2.weight(.bold)).foregroundStyle(ink)
                         .padding(.horizontal,6).padding(.vertical,2)
@@ -1020,36 +1031,36 @@ struct LyricsScreen: View {
 
     private func header(_ song: Song) -> some View {
         VStack(spacing:8) {
-            HStack(spacing:10) {
-                Button { haptic(); dismiss() } label: {
-                    Image(systemName:"chevron.down")
-                        .font(.body.weight(.semibold))
-                        .frame(width:44,height:44)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(PressStyle(scale:0.9))
-                .shrubGlass(radius:22,interactive:true)
-                .accessibilityLabel("Close lyrics")
-
-                Spacer(minLength:4)
+            ZStack {
                 Text("Lyrics").font(.headline).accessibilityAddTraits(.isHeader)
-                Spacer(minLength:4)
-
-                Button { haptic(); edit = song } label: {
-                    Image(systemName:"magnifyingglass")
-                        .font(.body.weight(.semibold))
-                        .frame(width:44,height:44)
-                        .contentShape(Circle())
+                HStack {
+                    Button { haptic(); dismiss() } label: {
+                        Image(systemName:"chevron.down")
+                            .font(.body.weight(.semibold))
+                            .frame(width:44,height:44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(PressStyle(scale:0.9))
+                    .shrubGlass(radius:22,interactive:true)
+                    .accessibilityLabel("Close lyrics")
+                    Spacer(minLength:0)
+                    Button { haptic(); edit = song } label: {
+                        Label("Edit",systemImage:"pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal,14)
+                            .frame(height:44)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressStyle(scale:0.9))
+                    .shrubGlass(radius:22,interactive:true)
+                    .accessibilityLabel("Edit song details and lyrics")
                 }
-                .buttonStyle(PressStyle(scale:0.9))
-                .shrubGlass(radius:22,interactive:true)
-                .accessibilityLabel("Find or edit lyrics")
             }
             Text(song.title)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.white.opacity(0.76))
                 .lineLimit(1)
-                .padding(.horizontal,44)
+                .padding(.horizontal,88)
         }
         .frame(maxWidth:800)
         .padding(.horizontal,20)
