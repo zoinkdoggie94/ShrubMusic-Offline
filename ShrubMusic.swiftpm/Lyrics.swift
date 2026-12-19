@@ -464,6 +464,128 @@ func bestMetadataHit(_ hits: [iTunesHit], title: String, artist: String, duratio
     return bestiTunesHit(hits,title:artist,artist:title,duration:duration)
 }
 
+// MARK: - Manual lyric syncing
+
+struct SyncEntry: Equatable {
+    let line: Int        // physical line index in the lyric text
+    let time: Double?    // line start time in seconds
+    let text: String     // plain lyric text for display
+    let hasWordTags: Bool
+}
+
+// True for tag-only rows such as [ar:Someone], [offset:0] or [Chorus].
+private func isTagOnlyRow(_ row: String) -> Bool {
+    let t = row.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !t.isEmpty else { return false }
+    return t.range(of:#"^(?:\[[^\]\n]+\]\s*)+$"#,options:.regularExpression) != nil
+}
+
+// First [mm:ss.xx] timestamp on a row, if it starts with one.
+private func leadingLineTime(_ row: String) -> Double? {
+    let s = row.trimmingCharacters(in:.whitespacesAndNewlines)
+    guard s.hasPrefix("["), let end = s.firstIndex(of:"]") else { return nil }
+    return stampTime(String(s[s.index(after:s.startIndex)..<end]))
+}
+
+// Removes leading line timestamps and inline word tags to get the sung text.
+private func plainSyncText(_ row: String) -> String {
+    var s = row.trimmingCharacters(in:.whitespacesAndNewlines)
+    while s.hasPrefix("["), let end = s.firstIndex(of:"]") {
+        let tag = String(s[s.index(after:s.startIndex)..<end])
+        guard stampTime(tag) != nil else { break }
+        s = String(s[s.index(after:end)...]).trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+    let tags = wordTags(s)
+    guard !tags.isEmpty else { return s }
+    var out = ""
+    var cursor = s.startIndex
+    for tag in tags {
+        out += s[cursor..<tag.range.lowerBound]
+        cursor = tag.range.upperBound
+    }
+    out += s[cursor...]
+    return out.trimmingCharacters(in:.whitespacesAndNewlines)
+}
+
+// Lists the lyric rows the user can time, skipping header tags and section labels.
+func parseSyncEntries(_ lyrics: String) -> [SyncEntry] {
+    var result = [SyncEntry]()
+    for (index, raw) in normalizedSyncRows(lyrics).enumerated() {
+        let row = raw
+        let trimmed = row.trimmingCharacters(in:.whitespacesAndNewlines)
+        if trimmed.isEmpty || isTagOnlyRow(trimmed) { continue }
+        let text = plainSyncText(row)
+        if text.isEmpty { continue }
+        result.append(SyncEntry(line:index,time:leadingLineTime(row),text:text,hasWordTags:!wordTags(row).isEmpty))
+    }
+    return result
+}
+
+// Splits rows on any line ending. Swift treats "\r\n" as one character, so
+// split it explicitly and work with plain "\n" rows.
+private func normalizedSyncRows(_ lyrics: String) -> [String] {
+    lyrics.replacingOccurrences(of:"\r\n",with:"\n")
+        .replacingOccurrences(of:"\r",with:"\n")
+        .components(separatedBy:"\n")
+}
+
+// First lyric row without a line timestamp, so syncing picks up where it stopped.
+func firstUnsyncedLine(in lyrics: String) -> Int? {
+    parseSyncEntries(lyrics).first { $0.time == nil }?.line
+}
+
+private func shiftWordTimings(in row: String, by delta: Double) -> String {
+    let tags = wordTags(row)
+    guard !tags.isEmpty else { return row }
+    var out = ""
+    var cursor = row.startIndex
+    for tag in tags {
+        out += row[cursor..<tag.range.lowerBound]
+        out += "<" + lrcStamp(tag.time + delta) + ">"
+        cursor = tag.range.upperBound
+    }
+    out += row[cursor...]
+    return out
+}
+
+// Time to use for a stamp. Returns nil when the song is not loaded or is
+// paused at the start, so a tap can never stamp 0:00 by mistake.
+func stampableTime(loaded: Bool, playing: Bool, liveTime: Double) -> Double? {
+    guard loaded else { return nil }
+    let t = max(0, liveTime)
+    if t > 0 { return t }
+    return playing ? 0 : nil
+}
+
+// Sets the start time of one lyric row and keeps every other row, header or blank line as it was.
+func stampLyricLine(_ lyrics: String, lineIndex: Int, at seconds: Double) -> String {
+    var rows = normalizedSyncRows(lyrics)
+    guard lineIndex >= 0, lineIndex < rows.count else { return lyrics }
+    let row = rows[lineIndex]
+    let time = max(0,seconds)
+    var stamped = "[" + lrcStamp(time) + "]"
+    if let old = leadingLineTime(row), !wordTags(row).isEmpty {
+        // Re-timing a word-synced row: move its word tags by the same amount.
+        var body = row.trimmingCharacters(in:.whitespacesAndNewlines)
+        while body.hasPrefix("["), let end = body.firstIndex(of:"]"), stampTime(String(body[body.index(after:body.startIndex)..<end])) != nil {
+            body = String(body[body.index(after:end)...]).trimmingCharacters(in:.whitespacesAndNewlines)
+        }
+        stamped += shiftWordTimings(in:body, by:time - old)
+    } else {
+        stamped += plainSyncText(row)
+    }
+    rows[lineIndex] = stamped
+    return rows.joined(separator:"\n")
+}
+
+// Removes the line and word timestamps of one row, leaving plain text.
+func clearLyricTimestamp(_ lyrics: String, lineIndex: Int) -> String {
+    var rows = normalizedSyncRows(lyrics)
+    guard lineIndex >= 0, lineIndex < rows.count else { return lyrics }
+    rows[lineIndex] = plainSyncText(rows[lineIndex])
+    return rows.joined(separator:"\n")
+}
+
 func lookup(_ query: String, song: Song) async throws -> [Hit] {
     var parts = URLComponents(string:"https://lrclib.net/api/search")!
     parts.queryItems = [URLQueryItem(name:"q",value:query)]

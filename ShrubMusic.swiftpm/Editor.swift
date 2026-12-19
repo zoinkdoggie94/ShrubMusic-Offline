@@ -26,10 +26,7 @@ struct Editor: View {
     @State var note = ""
     @State var detailNote = ""
     @State var picking = false
-    @State var cursor = 0
     @State var started = false
-
-    var rows: [String] { draft.lyrics.components(separatedBy:.newlines).filter { !$0.trimmingCharacters(in:.whitespaces).isEmpty } }
 
     private var lyricState: (label: String, word: Bool) {
         let lines = parse(draft.lyrics)
@@ -41,7 +38,23 @@ struct Editor: View {
     }
 
     func replace(_ text: String) {
-        draft.lyrics = text; cursor = 0; draft.offset = 0; draft.scale = 1
+        draft.lyrics = text; draft.offset = 0; draft.scale = 1
+    }
+
+    private var syncSummary: String {
+        let entries = parseSyncEntries(draft.lyrics)
+        if entries.isEmpty { return "No lyric lines yet" }
+        let done = entries.filter { $0.time != nil }.count
+        if done == 0 { return "No lines timed yet" }
+        if done == entries.count { return "All \(entries.count) lines timed" }
+        return "\(done) of \(entries.count) lines timed"
+    }
+
+    // Saves timing right away so closing the menu never loses syncing work.
+    func persistLyrics(_ text: String) {
+        guard var copy = p.songs.first(where: { $0.id == draft.id }) else { return }
+        copy.lyrics = text
+        p.update(copy)
     }
 
     func save() {
@@ -52,16 +65,6 @@ struct Editor: View {
         }
         p.update(draft)
         dismiss()
-    }
-
-    func stamp() {
-        guard cursor < rows.count else { return }
-        var all = rows
-        let time = Int((p.liveTime*100).rounded())
-        let stamp = String(format:"[%02d:%02d.%02d] ",time/6000,time/100%60,time%100)
-        all[cursor] = stamp+all[cursor].replacingOccurrences(of:#"^(\[[^\]]*\]\s*)+"#,with:"",options:.regularExpression)
-        draft.lyrics = all.joined(separator:"\n"); cursor += 1
-        haptic()
     }
 
     func searchLyrics() {
@@ -239,41 +242,18 @@ struct Editor: View {
                     Text("Missing title, artist, album or artwork are filled from the file name and the iTunes catalog. Tap Save to keep your edits.")
                 }
                 Section {
-                    if p.current == draft.id {
+                    NavigationLink {
+                        SyncScreen(lyrics:$draft.lyrics,song:draft) { text in persistLyrics(text) }
+                    } label: {
                         HStack(spacing:12) {
-                            Button { haptic(); p.toggle() } label: {
-                                Label(p.playing ? "Pause" : "Play",systemImage:p.playing ? "pause.fill" : "play.fill")
-                                    .frame(minHeight:44)
+                            Image(systemName:"hand.tap.fill").font(.title3).foregroundStyle(leaf)
+                            VStack(alignment:.leading,spacing:2) {
+                                Text("Sync lyrics by tapping").font(.body.weight(.semibold))
+                                Text(syncSummary).font(.caption).foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.bordered)
-                            TimelineView(.periodic(from:.now,by:0.2)) { _ in
-                                Text(clock(p.liveTime)+" / "+clock(draft.length))
-                                    .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength:0)
                         }
-                        TimelineView(.periodic(from:.now,by:0.15)) { _ in
-                            Slider(value:Binding(get:{ min(p.liveTime,max(0.01,draft.length)) },set:{ p.seek($0) }),in:0...max(0.01,draft.length))
-                                .accessibilityLabel("Playback position")
-                        }
-                        if cursor < rows.count {
-                            Button { stamp() } label: {
-                                VStack(alignment:.leading,spacing:2) {
-                                    Text("Stamp next line at "+clock(p.liveTime)).font(.subheadline.weight(.semibold))
-                                    Text(rows[cursor]).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                                }
-                            }
-                        } else if !rows.isEmpty {
-                            Text("All lines are stamped.").font(.footnote).foregroundStyle(.secondary)
-                        }
-                        if cursor > 0 {
-                            Button("Undo last stamp") { cursor -= 1; haptic(.rigid) }
-                        }
-                    } else {
-                        Button { haptic(); p.play(draft) } label: { Label("Play this song to stamp lines",systemImage:"play.fill") }
-                        Text("Playback lets you seek and stamp each lyric line as it plays.").font(.footnote).foregroundStyle(.secondary)
+                        .padding(.vertical,4)
                     }
-                    Divider()
                     VStack(alignment:.leading,spacing:8) {
                         Text("Shift timing: \(draft.offset, specifier:"%.2f") s").font(.subheadline)
                         Slider(value:$draft.offset,in:-15...15,step:0.05).accessibilityLabel("Shift timing in seconds")
@@ -287,7 +267,7 @@ struct Editor: View {
                 } header: {
                     Label("Lyrics timing",systemImage:"timer")
                 } footer: {
-                    Text("Shift moves every line earlier or later. Speed stretches or squeezes the timing to fix slow drift.")
+                    Text("Tap Sync lyrics by tapping to time every line as the song plays. Timestamps save as you stamp. Shift moves every line earlier or later. Speed stretches or squeezes the timing to fix slow drift.")
                 }
                 Section {
                     if draft.lyrics.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
@@ -344,5 +324,357 @@ struct Editor: View {
             Spacer(minLength:0)
         }
         .padding(.vertical,4)
+    }
+}
+
+// MARK: - Tap to sync
+
+struct SyncScreen: View {
+    private struct UndoStamp {
+        let line: Int
+        let raw: String
+    }
+
+    @EnvironmentObject private var p: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var lyrics: String
+    let song: Song
+    let onPersist: (String) -> Void
+
+    @State private var selectedLine: Int?
+    @State private var undoStack: [UndoStamp] = []
+    @State private var notice = ""
+
+    private var entries: [SyncEntry] { parseSyncEntries(lyrics) }
+    private var doneCount: Int { entries.reduce(0) { $0 + ($1.time == nil ? 0 : 1) } }
+    private var currentLine: Int? {
+        if let selected = selectedLine, entries.contains(where: { $0.line == selected }) { return selected }
+        return firstUnsyncedLine(in: lyrics)
+    }
+    private var currentEntry: SyncEntry? {
+        guard let line = currentLine else { return nil }
+        return entries.first { $0.line == line }
+    }
+    private var currentIndex: Int? {
+        guard let line = currentLine else { return nil }
+        return entries.firstIndex { $0.line == line }
+    }
+    private var stampTimeNow: Double? {
+        stampableTime(loaded:p.current == song.id,playing:p.playing,liveTime:p.liveTime)
+    }
+    private var clockText: String {
+        if p.current != song.id { return "Song not started" }
+        if p.playing { return clock(p.liveTime) }
+        return p.liveTime > 0 ? "Paused at " + clock(p.liveTime) : "Paused at the start"
+    }
+    private var stampTitle: String {
+        guard stampTimeNow != nil else { return "Start the song" }
+        return currentEntry?.time == nil ? "Stamp this line" : "Update this line's time"
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing:14) {
+                    progressHeader
+                    promptCard
+                    transport
+                    if !entries.isEmpty { lineList }
+                }
+                .padding(.horizontal,16)
+                .padding(.top,8)
+                .padding(.bottom,32)
+            }
+            .background(Color(uiColor:.systemGroupedBackground))
+            .navigationTitle("Sync lyrics")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if p.current != song.id { p.play(song) }
+                if let line = currentLine {
+                    let list = entries
+                    if let index = list.firstIndex(where: { $0.line == line }), index > 0,
+                       let previous = list[..<index].last(where: { $0.time != nil })?.time, p.liveTime < 0.5 {
+                        // Continue from just before the last timed line.
+                        p.seek(max(0, previous - 0.5))
+                    }
+                    DispatchQueue.main.async { proxy.scrollTo(line, anchor:.center) }
+                }
+            }
+            .onChange(of: currentLine) { _, line in
+                guard let line else { return }
+                if reduceMotion { proxy.scrollTo(line, anchor:.center) }
+                else { withAnimation(.easeInOut(duration:0.25)) { proxy.scrollTo(line, anchor:.center) } }
+            }
+        }
+    }
+
+    private var progressHeader: some View {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(alignment:.firstTextBaseline) {
+                Text("\(doneCount) of \(entries.count) lines synced").font(.subheadline.weight(.semibold))
+                Spacer(minLength:8)
+                Text("Saved as you go").font(.caption).foregroundStyle(.secondary)
+            }
+            ProgressView(value:entries.isEmpty ? 0 : Double(doneCount) / Double(entries.count))
+                .tint(leaf)
+            Text("Play the song and tap the green button when the bold line starts. Tap any line below to fix it or to continue where you stopped.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal,4)
+    }
+
+    @ViewBuilder private var promptCard: some View {
+        VStack(spacing:12) {
+            if entries.isEmpty {
+                VStack(spacing:8) {
+                    Image(systemName:"text.badge.plus").font(.title).foregroundStyle(leafLight)
+                    Text("No lyric lines yet").font(.headline)
+                    Text("Go back and paste or find lyrics first.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth:.infinity)
+                .padding(.vertical,10)
+            } else if let entry = currentEntry {
+                if let previous = neighbor(-1) {
+                    Text(previous.text).font(.subheadline).foregroundStyle(.secondary.opacity(0.75))
+                        .multilineTextAlignment(.center).lineLimit(2)
+                }
+                Text(entry.text)
+                    .font(.title2.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(4)
+                    .minimumScaleFactor(0.7)
+                    .id("current-"+String(entry.line))
+                    .transition(.opacity)
+                if let next = neighbor(1) {
+                    Text(next.text).font(.subheadline).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).lineLimit(2)
+                }
+                Button { stampCurrent() } label: {
+                    HStack(spacing:12) {
+                        Image(systemName:stampTimeNow == nil ? "play.fill" : "hand.tap.fill").font(.title2)
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(stampTitle).font(.headline)
+                            TimelineView(.periodic(from:.now,by:0.1)) { _ in
+                                Text((stampTimeNow == nil ? "" : "Tap when it starts • ") + clockText)
+                                    .font(.caption.monospacedDigit()).opacity(0.85)
+                            }
+                        }
+                        Spacer(minLength:0)
+                    }
+                    .padding(.horizontal,16)
+                    .frame(maxWidth:.infinity,minHeight:64)
+                    .foregroundStyle(ink)
+                    .background(LinearGradient(colors:[leafLight,leaf],startPoint:.topLeading,endPoint:.bottomTrailing),in:RoundedRectangle(cornerRadius:18))
+                    .contentShape(RoundedRectangle(cornerRadius:18))
+                }
+                .buttonStyle(PressStyle(scale:0.97))
+                .accessibilityLabel(stampTitle == "Stamp this line" ? "Stamp this line at the current time" : stampTitle)
+                if !notice.isEmpty {
+                    Text(notice).font(.footnote).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center).frame(maxWidth:.infinity)
+                }
+                HStack(spacing:10) {
+                    Button { undo() } label: {
+                        Label("Undo",systemImage:"arrow.uturn.backward")
+                            .font(.subheadline.weight(.semibold)).frame(maxWidth:.infinity,minHeight:40)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(undoStack.isEmpty)
+                    if entry.time != nil {
+                        Button { clearCurrent() } label: {
+                            Label("Clear time",systemImage:"xmark.circle")
+                                .font(.subheadline.weight(.semibold)).frame(maxWidth:.infinity,minHeight:40)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            } else {
+                VStack(spacing:8) {
+                    Image(systemName:"checkmark.seal.fill").font(.largeTitle).foregroundStyle(leafLight)
+                    Text("All \(entries.count) lines are synced").font(.headline)
+                    Text("Tap any line below to fix its time.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth:.infinity)
+                .padding(.vertical,10)
+                if !undoStack.isEmpty {
+                    Button { undo() } label: {
+                        Label("Undo",systemImage:"arrow.uturn.backward")
+                            .font(.subheadline.weight(.semibold)).frame(maxWidth:.infinity,minHeight:40)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth:.infinity)
+        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:22))
+    }
+
+    private var transport: some View {
+        VStack(spacing:10) {
+            TimelineView(.periodic(from:.now,by:0.15)) { _ in
+                let total = max(0.01,song.length)
+                let active = p.current == song.id
+                let now = active ? min(max(0,p.liveTime),total) : 0
+                VStack(spacing:2) {
+                    Slider(value:Binding(get:{ now },set:{ value in
+                        if p.current != song.id { p.play(song) }
+                        p.seek(min(max(0,value),max(0,song.length)))
+                    }),in:0...total)
+                    .accessibilityLabel("Playback position")
+                    HStack {
+                        Text(clock(now))
+                        Spacer()
+                        Text(clock(song.length))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing:28) {
+                Button { skip(-5) } label: {
+                    Image(systemName:"gobackward.5").font(.title2.weight(.semibold))
+                        .frame(width:52,height:52).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.88))
+                .accessibilityLabel("Back 5 seconds")
+                Button { haptic(.medium); togglePlay() } label: {
+                    Image(systemName:(p.current == song.id && p.playing) ? "pause.fill" : "play.fill")
+                        .font(.title.weight(.bold))
+                        .foregroundStyle(ink)
+                        .frame(width:66,height:66)
+                        .background(LinearGradient(colors:[leafLight,leaf],startPoint:.topLeading,endPoint:.bottomTrailing),in:Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.9))
+                .accessibilityLabel(p.playing ? "Pause" : "Play")
+                Button { skip(5) } label: {
+                    Image(systemName:"goforward.5").font(.title2.weight(.semibold))
+                        .frame(width:52,height:52).contentShape(Circle())
+                }
+                .buttonStyle(PressStyle(scale:0.88))
+                .accessibilityLabel("Forward 5 seconds")
+            }
+            .padding(.top,4)
+        }
+        .padding(16)
+        .background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:22))
+    }
+
+    private var lineList: some View {
+        let current = currentLine
+        return VStack(alignment:.leading,spacing:8) {
+            Text("All lines").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal,4)
+            LazyVStack(spacing:6) {
+                ForEach(entries,id:\.line) { entry in
+                    Button { select(entry) } label: {
+                        HStack(alignment:.top,spacing:10) {
+                            Image(systemName:entry.line == current ? "largecircle.fill.circle" : (entry.time == nil ? "circle" : "checkmark.circle.fill"))
+                                .font(.body)
+                                .foregroundStyle(entry.line == current ? leafLight : (entry.time == nil ? Color.secondary : leaf))
+                            Text(entry.text)
+                                .font(.callout.weight(entry.line == current ? .semibold : .regular))
+                                .foregroundStyle(entry.line == current ? Color.primary : Color.secondary)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth:.infinity,alignment:.leading)
+                            VStack(alignment:.trailing,spacing:2) {
+                                Text(entry.time.map { clock($0) } ?? "—")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(entry.time == nil ? Color.secondary.opacity(0.7) : leafLight)
+                                if entry.hasWordTags {
+                                    Text("word sync").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.horizontal,12)
+                        .padding(.vertical,10)
+                        .background(entry.line == current ? leaf.opacity(0.16) : Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:14))
+                        .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(entry.line == current ? leaf.opacity(0.6) : Color.clear,lineWidth:1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle(scale:0.98))
+                    .id(entry.line)
+                }
+            }
+        }
+    }
+
+    private func neighbor(_ offset: Int) -> SyncEntry? {
+        guard let index = currentIndex else { return nil }
+        let other = index + offset
+        return other >= 0 && other < entries.count ? entries[other] : nil
+    }
+
+    private func rawLine(at index: Int) -> String {
+        let rows = lyrics.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
+        return index < rows.count ? rows[index] : ""
+    }
+
+    private func select(_ entry: SyncEntry) {
+        selectedLine = entry.line
+        notice = ""
+        haptic()
+        if let time = entry.time, p.current == song.id { p.seek(max(0,time - 1.0)) }
+    }
+
+    private func stampCurrent() {
+        guard let line = currentLine, let index = currentIndex else { return }
+        if p.current != song.id {
+            // Not loaded yet: start the song and wait for the next tap.
+            p.play(song)
+            notice = p.message.isEmpty ? "Starting the song. Tap again when the bold line starts." : p.message
+            haptic()
+            return
+        }
+        guard let time = stampTimeNow else {
+            // Paused at the start: play first, never stamp 0:00 by mistake.
+            p.resume()
+            notice = p.message.isEmpty ? "Song is playing. Tap again when the bold line starts." : p.message
+            haptic()
+            return
+        }
+        let before = rawLine(at: line)
+        let updated = stampLyricLine(lyrics,lineIndex:line,at:time)
+        undoStack.append(UndoStamp(line:line,raw:before))
+        if undoStack.count > 40 { undoStack.removeFirst() }
+        lyrics = updated
+        onPersist(updated)
+        hapticSuccess()
+        notice = p.playing ? "" : "Stamped at " + clock(time) + ". Playing on."
+        if !p.playing { p.resume() }
+        selectedLine = index + 1 < entries.count ? entries[index+1].line : nil
+    }
+
+    private func undo() {
+        guard let last = undoStack.popLast() else { return }
+        var rows = lyrics.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n").components(separatedBy:"\n")
+        guard last.line >= 0, last.line < rows.count else { return }
+        rows[last.line] = last.raw
+        let updated = rows.joined(separator:"\n")
+        lyrics = updated
+        onPersist(updated)
+        selectedLine = last.line
+        haptic(.rigid)
+    }
+
+    private func clearCurrent() {
+        guard let line = currentLine, currentEntry?.time != nil else { return }
+        let before = rawLine(at: line)
+        let updated = clearLyricTimestamp(lyrics,lineIndex:line)
+        undoStack.append(UndoStamp(line:line,raw:before))
+        lyrics = updated
+        onPersist(updated)
+        selectedLine = line
+        haptic()
+    }
+
+    private func togglePlay() {
+        notice = ""
+        if p.current != song.id { p.play(song) } else { p.toggle() }
+    }
+
+    private func skip(_ delta: Double) {
+        if p.current != song.id { p.play(song) }
+        p.seek(min(max(0,p.liveTime + delta),max(0,song.length)))
     }
 }
